@@ -256,7 +256,7 @@ export const api = {
     ),
   /** 商品池：本校区夜主档 + 本店楼栋行（当前库存/上架状态） */
   nightStockPool: () => request<NightPoolItem[]>("/night-rider/night/stock/pool"),
-  /** 备货申请：占用额度，审核出库后按实收数量入库。 */
+  /** 备货申请：提交后预留仓库数量和额度，审核出库后按实收数量入库。 */
   nightStockOrder: (items: Array<{ catalogProductId: string; quantity: number }>, requestId: string) =>
     request<{ id: string; totalValue: number; createdAt: string }>(
       "/night-rider/night/stock/orders",

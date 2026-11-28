@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ensureNightCampus } from "../../utils/nightMode";
-import { computed, ref } from "vue";
+import { computed, nextTick, ref } from "vue";
 import { onShow } from "@dcloudio/uni-app";
 import { api } from "../../api";
 import { ApiError } from "../../api/request";
@@ -11,7 +11,7 @@ import type { NightDashboard, NightPoolItem } from "../../types";
 
 /**
  * 备货进货页（IKSW1F）：夜主档商品池勾选数量 → POST stock/orders。
- * 申请预占额度，校区整单审核出库，楼长确认实收后才入库。
+ * 提交即预留仓库库存和额度，楼长确认实收后才增加店内库存。
  * 顶部实时显示押金余额 / 当前货值 / 可再进货额度；被额度拦截时后端返回
  * 差额提示，前端弹窗引导补缴押金。
  */
@@ -40,7 +40,8 @@ const quantityInputs = ref<Record<string, string>>({});
 /** 提交防重 */
 const submitting = ref(false);
 const confirming = ref(false);
-let requestId = "";
+const requestId = ref("");
+let loadGeneration = 0;
 
 const deposit = computed(() => dash.value?.deposit ?? 0);
 const currentStockValue = computed(() => dash.value?.stockValue ?? 0);
@@ -61,9 +62,33 @@ const overQuota = computed(() => orderValue.value > usableQuota.value);
 const overGap = computed(() =>
   overQuota.value ? orderValue.value - usableQuota.value : 0,
 );
-const canSubmit = computed(() => pickedCount.value > 0 && !submitting.value && !confirming.value);
+const canSubmit = computed(() => pickedCount.value > 0 && !submitting.value && !confirming.value && !loading.value);
+const editingLocked = computed(() => submitting.value || confirming.value || !!requestId.value);
+
+function warehouseKey(item: NightPoolItem) {
+  return item.warehouseProductId ?? item.catalogProductId;
+}
+
+const pickedByWarehouse = computed(() => {
+  const picked = new Map<string, number>();
+  for (const item of pool.value) {
+    const key = warehouseKey(item);
+    picked.set(key, (picked.get(key) ?? 0) + (quantities.value[item.catalogProductId] ?? 0));
+  }
+  return picked;
+});
+
+function qtyLimit(item: NightPoolItem, pickedElsewhere: number) {
+  return item.canStock ? Math.max(0, Math.min(999, item.warehouseAvailable - pickedElsewhere)) : 0;
+}
+
+function rowLimit(item: NightPoolItem) {
+  const pickedElsewhere = (pickedByWarehouse.value.get(warehouseKey(item)) ?? 0) - qtyOf(item.catalogProductId);
+  return qtyLimit(item, pickedElsewhere);
+}
 
 async function load() {
+  const generation = ++loadGeneration;
   error.value = false;
   loading.value = true;
   try {
@@ -73,31 +98,39 @@ async function load() {
       api.nightStockPool(),
       api.nightDashboard(),
     ]);
+    if (generation !== loadGeneration) return;
     pool.value = p;
     if (category.value && !p.some((item) => item.categoryName === category.value)) category.value = "";
     dash.value = d;
-    // 清掉已不在池中的勾选（主档停售后行消失）
-    const alive = new Set(
-      p.filter((i) => i.canStock).map((i) => i.catalogProductId),
-    );
+    // 提交结果未知时，保留原请求的数量，以同一请求号重试确认。
+    if (requestId.value) return;
     const next: Record<string, number> = {};
-    for (const [k, v] of Object.entries(quantities.value))
-      if (alive.has(k) && v > 0) next[k] = v;
+    const picked = new Map<string, number>();
+    for (const item of p) {
+      const id = item.catalogProductId;
+      const key = warehouseKey(item);
+      const alreadyPicked = picked.get(key) ?? 0;
+      const quantity = Math.min(qtyOf(id), qtyLimit(item, alreadyPicked));
+      if (quantity > 0) {
+        next[id] = quantity;
+        picked.set(key, alreadyPicked + quantity);
+      }
+    }
     quantities.value = next;
     quantityInputs.value = Object.fromEntries(Object.entries(next).map(([id, value]) => [id, String(value)]));
   } catch (e) {
+    if (generation !== loadGeneration) return;
     if (isBindRequired(e)) guest.value = true;
     else error.value = true;
   } finally {
-    loading.value = false;
+    if (generation === loadGeneration) loading.value = false;
   }
 }
 onShow(load);
 
 function setQty(item: NightPoolItem, qty: number) {
-  if (submitting.value || !item.canStock) return;
-  requestId = "";
-  const v = Math.max(0, Math.min(999, Math.floor(qty) || 0));
+  if (editingLocked.value || !item.canStock) return;
+  const v = Math.max(0, Math.min(rowLimit(item), Math.floor(qty) || 0));
   quantityInputs.value[item.catalogProductId] = String(v);
   if (v === 0) delete quantities.value[item.catalogProductId];
   else quantities.value[item.catalogProductId] = v;
@@ -105,22 +138,28 @@ function setQty(item: NightPoolItem, qty: number) {
 const qtyOf = (id: string) => quantities.value[id] ?? 0;
 /** 输入框直改（H5/小程序事件形状不一，detail.value 兼容 string|number） */
 function onQtyInput(item: NightPoolItem, event: unknown) {
+  const id = item.catalogProductId;
   const value = (event as { detail?: { value?: string | number } })?.detail
     ?.value;
-  const n =
-    typeof value === "number"
-      ? value
-      : typeof value === "string"
-        ? Number(value)
-        : 0;
-  setQty(item, n);
-  quantityInputs.value[item.catalogProductId] = String(value ?? '');
+  const raw = String(value ?? "");
+  const previous = quantityInputs.value[id] ?? String(qtyOf(id));
+  setQty(item, Number(value ?? 0));
+  const normalized = value === "" ? "" : String(qtyOf(id));
+  quantityInputs.value[id] = normalized;
+  if (raw !== normalized && previous === normalized) {
+    // H5 的输入框在绑定值相同时需要重新同步显示值。
+    quantityInputs.value[id] = raw;
+    void nextTick(() => {
+      if (quantityInputs.value[id] === raw) quantityInputs.value[id] = normalized;
+    });
+  }
+  return normalized;
 }
 function normalizeQty(item: NightPoolItem) { quantityInputs.value[item.catalogProductId] = String(qtyOf(item.catalogProductId)); }
 
 async function submit() {
   if (!canSubmit.value) return;
-  if (overQuota.value) {
+  if (!requestId.value && overQuota.value) {
     uni.showModal({
       title: "押金额度不足",
       content: `还差 ¥${fenToYuan(orderValue.value - usableQuota.value)} 额度，请先缴纳押金。`,
@@ -132,33 +171,46 @@ async function submit() {
     });
     return;
   }
-  confirming.value = true;
-  const confirmation = await new Promise<boolean>((resolve) =>
-    uni.showModal({
-      title: "提交备货申请",
-      confirmText: '确认提交',
-      cancelText: '再核对',
-      content: `本次 ${pickedCount.value} 件，预占额度 ¥${fenToYuan(orderValue.value)}。校区审核出库后，请核对实收数量确认收货，届时才增加本店库存。`,
-      success: (r) => resolve(Boolean(r.confirm)),
-      fail: () => resolve(false),
-    }),
-  );
-  confirming.value = false;
-  if (!confirmation || submitting.value) return;
+  if (!requestId.value) {
+    const selection = quantities.value;
+    confirming.value = true;
+    const confirmation = await new Promise<boolean>((resolve) =>
+      uni.showModal({
+        title: "提交备货申请",
+        confirmText: "确认提交",
+        cancelText: "再核对",
+        content: `提交后预留仓库库存 ${pickedCount.value} 件，占用额度 ¥${fenToYuan(orderValue.value)}。校区审核出库后，请核对实收数量并确认收货。`,
+        success: (r) => resolve(Boolean(r.confirm)),
+        fail: () => resolve(false),
+      }),
+    );
+    confirming.value = false;
+    if (!confirmation || !canSubmit.value) return;
+    if (selection !== quantities.value) {
+      uni.showToast({ title: "库存已刷新，请核对数量后提交", icon: "none" });
+      return;
+    }
+    requestId.value = `stock-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  }
   submitting.value = true;
   try {
     const items = Object.entries(quantities.value)
       .filter(([, q]) => q > 0)
       .map(([catalogProductId, quantity]) => ({ catalogProductId, quantity }));
-    if (!requestId)
-      requestId = `stock-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    await api.nightStockOrder(items, requestId);
+    await api.nightStockOrder(items, requestId.value);
     uni.showToast({ title: "申请已提交，待校区审核", icon: "none" });
     quantities.value = {};
     quantityInputs.value = {};
-    requestId = "";
-    load();
+    requestId.value = "";
+    await load();
   } catch (e) {
+    if (e instanceof ApiError && e.kind === "business" && e.status !== 429) {
+      requestId.value = "";
+      if (e.status === 409) {
+        await load();
+        return;
+      }
+    }
     // 押金额度不足：后端 400 返回差额提示（request 层已 toast 原文），
     // 这里升级为弹窗引导补缴押金，不留死路
     if (e instanceof ApiError && isDepositGapError(e.message)) {
@@ -212,7 +264,7 @@ async function submit() {
         <view
           ><text
             class="quota__value"
-            :class="{ 'quota__value--tight': overQuota }"
+            :class="{ 'quota__value--tight': overQuota && !requestId }"
             >{{ fenToYuan(usableQuota) }}</text
           ><text class="quota__label">可再进货额度</text></view
         >
@@ -221,7 +273,7 @@ async function submit() {
       <view class="pool-head"
         ><text class="pool-head__title">可备货商品</text
         ><text class="pool-head__sub"
-          >申请 → 校区审核出库 → 确认实收</text
+          >提交即预留 → 校区审核出库 → 确认实收</text
         ></view
       >
 
@@ -271,18 +323,18 @@ async function submit() {
           ><view class="row__meta"
             ><text class="row__price">¥{{ fenToYuan(p.price) }}</text
             ><text class="row__stock"
-              >可售 {{ p.stock }} · 仓库 {{ p.warehouseAvailable }}</text
+              >可售 {{ p.stock }} · 仓库可用 {{ p.warehouseAvailable }}</text
             ><text v-if="!p.attached" class="row__tag">首次进货</text></view
           ></view
         >
-        <text v-if="!p.canStock" class="row__stock">{{
-          p.unavailableReason
+        <text v-if="!p.canStock || p.warehouseAvailable <= 0" class="row__stock">{{
+          p.canStock ? "仓库缺货" : p.unavailableReason
         }}</text>
         <view v-else class="stepper"
           ><button
             class="stepper__btn"
             :aria-label="`减少${p.name}进货数量`"
-            :disabled="!qtyOf(p.catalogProductId)"
+            :disabled="editingLocked || !qtyOf(p.catalogProductId)"
             @tap="setQty(p, qtyOf(p.catalogProductId) - 1)"
           >
             −</button
@@ -290,12 +342,14 @@ async function submit() {
             class="stepper__input"
             :aria-label="`${p.name}进货数量`"
             type="number"
+            :disabled="editingLocked"
             :value="quantityInputs[p.catalogProductId] ?? String(qtyOf(p.catalogProductId))"
             @input="onQtyInput(p, $event)"
             @blur="normalizeQty(p)"
           /><button
             class="stepper__btn"
             :aria-label="`增加${p.name}进货数量`"
+            :disabled="editingLocked || qtyOf(p.catalogProductId) >= rowLimit(p)"
             @tap="setQty(p, qtyOf(p.catalogProductId) + 1)"
           >
             +
@@ -336,7 +390,7 @@ async function submit() {
               >{{
                 pickedCount ? `已选 ${pickedCount} 件 · ` : ""
               }}本次货值</text
-            ><text v-if="overQuota" class="submit-bar__warn"
+            ><text v-if="overQuota && !requestId" class="submit-bar__warn"
               >还差 ¥{{ fenToYuan(orderValue - usableQuota) }}，请先交押金</text
             ></view
           >
@@ -344,9 +398,11 @@ async function submit() {
             {{
               submitting
                 ? "提交中…"
-                : overQuota
-                  ? "额度不足，去交押金"
-                  : "提交备货申请"
+                : requestId
+                  ? "重试原申请"
+                  : overQuota
+                    ? "额度不足，去交押金"
+                    : "提交备货申请"
             }}
           </button>
         </view>
