@@ -18,7 +18,7 @@ import {
 } from "../../utils/notifyQuota";
 /* 工作台入口：仅已绑定夜宵店的正式楼长可手动切换，选择优先于时段默认值。 */
 import WorkspaceSwitch from "../../components/WorkspaceSwitch.vue";
-import { dayTabGuard } from "../../utils/nightMode";
+import { canManageNightStore, currentBizContext, dayTabGuard } from "../../utils/nightMode";
 import type {
   Dashboard,
   Shift,
@@ -71,7 +71,8 @@ async function load() {
     // IKDQP9：登录态下查订阅额度（低水位条）；骑手首次「接单中」→ 上岗引导半屏
     void refreshNotifyBar();
     // 141 白天台夜宵待处理角标：楼长系拉夜宵台待接单数（非楼长/无店静默失败隐藏）
-    void api
+    nightBadge.value = 0;
+    if (canManageNightStore(currentBizContext())) void api
       .nightDashboard()
       .then((nd) => {
         nightBadge.value = nd.pendingOrders;
@@ -206,7 +207,7 @@ function dismissGuide() {
 onShow(async () => {
   loading.value = true;
   const mode = await dayTabGuard("home");
-  if (mode === "night") return;
+  if (mode !== "day") return;
   loading.value = false;
   load();
 });

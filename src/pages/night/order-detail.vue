@@ -2,6 +2,7 @@
 import { onUnmounted, ref } from "vue";
 import ProofImagePicker from '../../components/ProofImagePicker.vue';
 import { onLoad, onShow } from "@dcloudio/uni-app";
+import { nightHistoryContext } from "../../utils/nightMode";
 import { api } from "../../api";
 import { useSessionStore, isBindRequired } from "../../stores/session";
 import { fenToYuan } from "../../utils/money";
@@ -61,6 +62,7 @@ async function load() {
   loading.value = true;
   try {
     await session.ensure();
+    if (!await nightHistoryContext()) return;
     order.value = await api.nightOrder(orderId.value);
     // 佣金明细拉失败不拦详情（未支付单无流水时后端也照算试算口径）
     earning.value = await api.nightOrderEarning(orderId.value).catch(() => undefined);

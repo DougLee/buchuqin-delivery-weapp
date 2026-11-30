@@ -67,7 +67,7 @@ async function load(m = month.value) {
 onShow(async () => {
   loading.value = true;
   const mode = await dayTabGuard("income");
-  if (mode === "night") return;
+  if (mode !== "day") return;
   loading.value = false;
   load();
 });

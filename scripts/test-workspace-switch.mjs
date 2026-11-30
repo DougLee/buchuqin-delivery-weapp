@@ -163,3 +163,43 @@ test('空店在未开通时不提供历史入口，不能使用旧本地选择�
   assert.equal(f.module.canViewNightHistory(c),false);assert.equal(f.module.canSwitchWorkspace(c),false);
   assert.equal(f.module.workspaceOf(c),'day');
 });
+
+test('仅夜店楼长在打烊时仍可进货，不受旧白天选择影响，不能手工切到白天', async () => {
+  const f = fixture();
+  const ctx = context({ dayDuty: false, canManageNightStore: true, canSwitchWorkspace: false, mode: 'night' });
+  f.setContext(ctx);
+  f.storage.set('staffWorkspace:manager-a', 'day');
+  assert.equal(await f.module.dayTabGuard('home'), 'night');
+  assert.equal(f.navigation.at(-1).url, '/pages/night/home');
+  assert.equal(await f.module.ensureNightCampus(), true);
+  assert.equal(await f.module.switchWorkspace('day'), false);
+  assert.equal(f.storage.has('staffWorkspace:manager-a'), false);
+});
+
+test('仅夜店楼长停办后从首页进入我的，仍能打开既有历史', async () => {
+  const f = fixture();
+  f.setContext(context({ dayDuty: false, canManageNightStore: false, canSwitchWorkspace: false, nightEnabled: false, hasNightHistory: true, mode: 'rest' }));
+  assert.equal(await f.module.dayTabGuard('home'), 'profile');
+  assert.equal(f.navigation.at(-1).url, '/pages/profile/index');
+  assert.ok(await f.module.nightHistoryContext());
+});
+
+test('收回职责后退出正在操作的二级页，已授权的备货收尾页仍可访问', () => {
+  const c = context({ dayDuty: true, canManageNightStore: false, canSwitchWorkspace: false, hasNightStore: false });
+  const day = fixture(); day.setRoute('pages/night/stock'); day.module.syncWorkspaceMode(c);
+  assert.equal(day.navigation.at(-1).url, '/pages/index/index');
+  const night = fixture(); night.setRoute('pages/task/detail');
+  night.module.syncWorkspaceMode(context({ dayDuty: false, canManageNightStore: true, canSwitchWorkspace: false }));
+  assert.equal(night.navigation.at(-1).url, '/pages/night/home');
+  const closed = fixture(); closed.setRoute('pages/night/stock-orders');
+  closed.module.syncWorkspaceMode(context({ dayDuty: false, canManageNightStore: false, nightEnabled: false, hasNightHistory: true }));
+  assert.equal(closed.navigation.length, 0);
+});
+
+test("已登录但首次核验断网时留在可重试的个人中心，不加载白天业务", async () => {
+  const f = fixture();
+  f.setResponse(() => Promise.reject(new Error("offline")));
+  assert.equal(await f.module.dayTabGuard("home"), "profile");
+  assert.equal(await f.module.ensureDayDuty(), false);
+  assert.equal(f.navigation[0].url, "/pages/profile/index");
+});

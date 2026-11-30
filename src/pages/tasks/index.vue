@@ -186,7 +186,7 @@ onShow(async () => {
   // V4 夜宵模式守卫（骨架门）：night → reLaunch 夜宵订单页（本页只出骨架防闪屏）
   loading.value = true;
   const mode = await dayTabGuard("orders");
-  if (mode === "night") return;
+  if (mode !== "day") return;
   loading.value = false;
   // IKRMQF 时序（道哥 2026-10-30）：无条件调——onShow 时 session.role 常未
   // 就绪，外层判 isRider 会永久跳过且登录完成后无人重触发

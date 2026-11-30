@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { onShow } from "@dcloudio/uni-app";
+import { ensureDayDuty } from "../../utils/nightMode";
 import { api } from "../../api";
 import { isRetryable } from "../../api/request";
 import { useSessionStore } from "../../stores/session";
@@ -42,6 +43,7 @@ async function load() {
   loading.value = true;
   try {
     await session.ensure();
+    if (!await ensureDayDuty()) return;
     const [leaves, list] = await Promise.all([
       api.leave(),
       // IKA57Y：楼长候选随页面加载（失败静默，提交时后端仍兜底校验）

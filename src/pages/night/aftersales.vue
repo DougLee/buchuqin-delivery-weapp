@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { onShow } from "@dcloudio/uni-app";
+import { nightHistoryContext } from "../../utils/nightMode";
 import { api } from "../../api";
 import { useSessionStore } from "../../stores/session";
 import { fenToYuan } from "../../utils/money";
@@ -26,6 +27,7 @@ async function load() {
   loading.value = true;
   try {
     await session.ensure();
+    if (!await nightHistoryContext()) return;
     if (tab.value === "pending") {
       const summary = await api
         .nightAfterSalesSummary()

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { onLoad } from "@dcloudio/uni-app";
+import { ensureDayDuty } from "../../utils/nightMode";
 import { api } from "../../api";
 import { ApiError, isRetryable } from "../../api/request";
 import { uploadImage } from "../../api/upload";
@@ -90,6 +91,7 @@ async function load(id: string) {
   loading.value = true;
   try {
     await session.ensure();
+    if (!await ensureDayDuty()) return;
     task.value = await api.task(session.role, id);
     // 排查标记：status+可用动作一目了然（2026-10-31 按钮样式修复验证）
     console.log(

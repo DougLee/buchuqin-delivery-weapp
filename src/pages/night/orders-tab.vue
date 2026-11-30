@@ -67,7 +67,7 @@ async function load() {
     campusEnabled.value = ctx.nightEnabled === true;
     // 白天未完单（收尾段）：失败静默不渲染该段，不打断夜宵列表
     try {
-      const day = await api.tasksPage("unfinished", 1, 20);
+      const day = ctx.dayDuty === false ? { items: [], total: 0 } : await api.tasksPage("unfinished", 1, 20);
       dayTasks.value = day.items;
       dayTotal.value = day.total;
       dayFailed.value = false;
@@ -76,6 +76,7 @@ async function load() {
       dayTotal.value = 0;
       dayFailed.value = true;
     }
+    if (!dayTotal.value && active.value === "day") active.value = "pending";
     const [p, d, done, history] = await Promise.all([
       api.nightOrders("pending-accept", 1, 20),
       api.nightOrders("delivering", 1, 20),

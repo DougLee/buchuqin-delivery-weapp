@@ -1,7 +1,7 @@
 import { api } from "../api";
 import { useSessionStore } from "../stores/session";
 import { isManagerRole } from "../types";
-import { syncWorkspaceMode } from "./nightMode";
+import { canViewNightHistory, currentBizContext, syncWorkspaceMode } from "./nightMode";
 
 /**
  * 新单轮询（IKDNVW 方案A，2026-09-07 道哥）：前台期间每 30s 拉一次
@@ -21,6 +21,7 @@ let lastToken = '';
 type PollRun = { generation: number; token: string };
 let dayRun: PollRun | undefined;
 let nightRun: PollRun | undefined;
+let contextRun: PollRun | undefined;
 
 function isCurrent(run: PollRun, active: PollRun | undefined) {
   return run === active && run.generation === generation && run.token === uni.getStorageSync('staffToken');
@@ -47,22 +48,54 @@ async function pollDay(run: PollRun, manager: boolean) {
 
 async function pollNight(run: PollRun) {
   try {
-    const context = await api.businessContext();
+    const night = await api.nightOrders('pending-accept', 1, 1);
     if (!isCurrent(run, nightRun)) return;
-    syncWorkspaceMode(context);
-    if (context.hasNightStore && (context.nightEnabled || context.hasNightHistory)) {
-      const night = await api.nightOrders('pending-accept', 1, 1);
-      if (!isCurrent(run, nightRun)) return;
-      if (lastNightCount >= 0 && night.total > lastNightCount) {
-        uni.vibrateShort({ fail: () => {} });
-        uni.showToast({ title: `夜宵店有 ${night.total} 单待接单`, icon: 'none' });
-        uni.$emit('night:new-orders');
-      }
-      lastNightCount = night.total;
-    } else lastNightCount = -1;
+    if (lastNightCount >= 0 && night.total > lastNightCount) {
+      uni.vibrateShort({ fail: () => {} });
+      uni.showToast({ title: `夜宵店有 ${night.total} 单待接单`, icon: 'none' });
+      uni.$emit('night:new-orders');
+    }
+    lastNightCount = night.total;
   } catch {
     /* 夜宵失败不改变工作台或白天提醒，下轮独立重试。 */
   } finally { if (nightRun === run) nightRun = undefined; }
+}
+
+function startDayPoll(run: PollRun, manager: boolean) {
+  if (dayRun) return;
+  dayRun = { ...run };
+  void pollDay(dayRun, manager);
+}
+
+async function pollManagerContext(run: PollRun) {
+  try {
+    const context = await api.businessContext();
+    if (!isCurrent(run, contextRun)) return;
+    syncWorkspaceMode(context);
+    if (context.dayDuty === false) {
+      dayRun = undefined;
+      lastCount = -1;
+    } else {
+      startDayPoll(run, true);
+    }
+    if (!canViewNightHistory(context)) {
+      nightRun = undefined;
+      lastNightCount = -1;
+    } else if (!nightRun) {
+      nightRun = { ...run };
+      void pollNight(nightRun);
+    }
+  } catch {
+    if (isCurrent(run, contextRun)) pollVerifiedDay(run);
+  } finally {
+    if (contextRun === run) contextRun = undefined;
+  }
+}
+
+/** 夜宵上下文暂时不可用时，仅延续同一会话已核实的白天职责。 */
+function pollVerifiedDay(run: PollRun) {
+  const last = currentBizContext();
+  if (last?.staffId && last.dayDuty !== false) startDayPoll(run, true);
 }
 
 function poll(current: number) {
@@ -71,19 +104,26 @@ function poll(current: number) {
   if (!token) return;
   if (token !== lastToken) {
     lastCount = -1; lastNightCount = -1; lastToken = token;
-    dayRun = undefined; nightRun = undefined;
+    dayRun = undefined; nightRun = undefined; contextRun = undefined;
   }
-  const manager = isManagerRole(useSessionStore().role);
-  // Separate in-flight guards let either channel progress while the other waits.
-  if (!dayRun) { dayRun = { generation: current, token }; void pollDay(dayRun, manager); }
-  if (manager && !nightRun) { nightRun = { generation: current, token }; void pollNight(nightRun); }
+  const run = { generation: current, token };
+  if (!isManagerRole(useSessionStore().role)) {
+    startDayPoll(run, false);
+    return;
+  }
+  if (contextRun) {
+    pollVerifiedDay(run);
+    return;
+  }
+  contextRun = run;
+  void pollManagerContext(run);
 }
 
 /** 回前台/启动时开启（幂等）：立即首拍 + 周期轮询。 */
 export function startPolling() {
   if (timer) return;
   const current = ++generation;
-  dayRun = undefined; nightRun = undefined;
+  dayRun = undefined; nightRun = undefined; contextRun = undefined;
   lastCount = -1;
   lastNightCount = -1;
   void poll(current);
@@ -93,7 +133,7 @@ export function startPolling() {
 /** 切后台/退出时停表。 */
 export function stopPolling() {
   generation++;
-  dayRun = undefined; nightRun = undefined;
+  dayRun = undefined; nightRun = undefined; contextRun = undefined;
   lastToken = '';
   if (timer) clearInterval(timer);
   timer = undefined;

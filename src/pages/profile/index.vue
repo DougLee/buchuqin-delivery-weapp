@@ -17,7 +17,7 @@ import type { Performance, StaffProfile, StaffStatus } from "../../types";
 /* V4 夜宵模式：本页为白天/夜宵共享 tab 页——夜宵模式渲染深色主题变体 +
    夜宵经营分组（楼长资格），白天端渲染零变化 */
 import NightTabBar from "../../components/NightTabBar.vue";
-import { canSwitchWorkspace, clearWorkspaceSelection, fetchBizContext, workspaceOf, type BizContext } from "../../utils/nightMode";
+import { canManageNightStore, canViewNightHistory, clearWorkspaceSelection, fetchBizContext, workspaceOf, type BizContext } from "../../utils/nightMode";
 import { nightStoreStatusText } from "../../utils/night";
 import { fenToYuan } from "../../utils/money";
 import type { NightDashboard, NightProduct } from "../../types";
@@ -45,20 +45,31 @@ const excellent = computed(
   () => (performance.value?.onTimeRate ?? 0) >= 95,
 );
 async function load() {
+  guest.value = false;
   error.value = false;
   loading.value = true;
   try {
     await session.ensure();
+    const ctx = await fetchBizContext();
+    updateBusinessContext(ctx);
+    if (!ctx.staffId) {
+      error.value = true;
+      return;
+    }
+    void loadNightSummary();
     profile.value = await api.profile(session.role);
     // 道哥 2026-11-02：组织下发模板换进授权工具——「＋补充」点授权用
     // 本组织模板（与后端发送同源），不再用硬编码 org-a 默认值
     setNotifyTemplateId(profile.value?.notifyTemplateId);
-    performance.value = await api.performance(session.role);
+    performance.value = dayDuty.value ? await api.performance(session.role) : undefined;
     // IKDQP9：接单通知额度卡刷新（拉不到不影响本页主内容，保持缓存值）
     void loadQuota();
   } catch (e) {
     // IKC4IN：游客进引导态；ADR-0005(IKA00R)：网络/服务故障进整页错误态
-    if (isBindRequired(e)) guest.value = true;
+    if (isBindRequired(e)) {
+      guest.value = true;
+      applyNightChrome(false);
+    }
     else if (isRetryable(e)) error.value = true;
   } finally {
     loading.value = false;
@@ -106,6 +117,7 @@ async function addQuota() {
 /* ---------- V4 夜宵模式：深色变体 + 夜宵经营分组（纯增量，白天渲染零变化） ---------- */
 /** 主题和Tab跟随当前工作台，正式楼长的手动选择优先于营业时段默认值。 */
 const nightMode = ref(false);
+const dayDuty = ref(true);
 /** 夜宵经营入口仅向已绑定夜宵店的正式楼长展示。 */
 const hasNightStore = ref(false);
 const hasNightHistory = ref(false);
@@ -146,46 +158,35 @@ function applyNightChrome(on: boolean) {
     });
   }
 }
-async function loadNightContext() {
-  hasNightStore.value = false; hasNightHistory.value = false;
-  // 仅登录后拉取（游客不拉，白天态不受影响）
-  if (!uni.getStorageSync("staffToken")) {
-    hasNightStore.value = false;
-    nightMode.value = false;
-    applyNightChrome(false);
-    return;
-  }
-  try {
-    const ctx = await fetchBizContext();
-    hasNightStore.value = canSwitchWorkspace(ctx);
-    hasNightHistory.value = ctx.nightEnabled === false && ctx.staffRole === 'building-manager' && ctx.hasNightStore && ctx.hasNightHistory === true;
-    nightMode.value = workspaceOf(ctx) === "night";
-    applyNightChrome(nightMode.value);
-    if (!hasNightStore.value) return;
-    // 分组摘要数据：失败静默保持 "--"，不影响页面主内容
-    nightDash.value = await api.nightDashboard().catch(() => undefined);
-    nightProducts.value = await api.nightProducts().catch(() => undefined);
-    aftersalePending.value = (
-      await api.nightAfterSalesSummary().catch(() => ({ pending: 0 }))
-    ).pending;
-  } catch {
-    /* 静默：兜底 day（fetchBizContext 已兜），此处只防未处理拒绝 */
-  }
+async function loadNightSummary() {
+  nightDash.value = undefined;
+  nightProducts.value = undefined;
+  aftersalePending.value = 0;
+  if (!hasNightStore.value) return;
+  const [dashboard, products, summary] = await Promise.all([
+    api.nightDashboard().catch(() => undefined),
+    api.nightProducts().catch(() => undefined),
+    api.nightAfterSalesSummary().catch(() => undefined),
+  ]);
+  if (!hasNightStore.value) return;
+  nightDash.value = dashboard;
+  nightProducts.value = products;
+  aftersalePending.value = summary?.pending ?? 0;
 }
 function updateBusinessContext(ctx: BizContext) {
-  hasNightStore.value = canSwitchWorkspace(ctx);
-    hasNightHistory.value = ctx.nightEnabled === false && ctx.staffRole === 'building-manager' && ctx.hasNightStore && ctx.hasNightHistory === true;
+  dayDuty.value = ctx.dayDuty !== false;
+  hasNightStore.value = canManageNightStore(ctx);
+  hasNightHistory.value = !ctx.nightEnabled && canViewNightHistory(ctx);
   nightMode.value = workspaceOf(ctx) === "night";
-  applyNightChrome(nightMode.value);
+  const pages = getCurrentPages();
+  if (pages[pages.length - 1]?.route === 'pages/profile/index')
+    applyNightChrome(nightMode.value || !dayDuty.value);
 }
 onMounted(() => uni.$on('business:context', updateBusinessContext));
 onUnmounted(() => uni.$off('business:context', updateBusinessContext));
 /** 夜宵分组行跳转（navigateTo 二级页，保留返回栈） */
 const goNightPage = (url: string) => uni.navigateTo({ url });
-onShow(() => {
-  load();
-  void loadNightContext();
-});
+onShow(load);
 /** 访客登录入口（IKC4IN）：用户自主点击后进登录页 */
 const goLogin = () => uni.navigateTo({ url: "/pages/login/index" });
 /** 上下线切换（IKA57R，自首页迁入）：三态 ActionSheet + 确认，真实 staff.status */
@@ -340,8 +341,9 @@ async function logout() {
           ></view
         ></view
       ><!-- IK8W5V：徽章按真实绩效（准时率≥95）显示 -->
-<view v-if="excellent" class="badge">优秀履约员</view><view v-if="session.role === 'intern-building-manager'" class="badge badge--intern">实习</view></view
-    ><view class="kpi card"
+<view v-if="dayDuty && excellent" class="badge">优秀履约员</view><view v-if="session.role === 'intern-building-manager'" class="badge badge--intern">实习</view></view
+    ><view v-if="!dayDuty && !hasNightStore" class="notify card"><text>当前没有可经营的夜宵店，请联系校区管理员。</text></view
+    ><view v-if="dayDuty" class="kpi card"
       ><view
         ><text>{{ Math.round(performance?.onTimeRate ?? 0) }}%</text
         ><text>准时率</text></view
@@ -358,10 +360,7 @@ async function logout() {
       ></view
     ><!-- IKIRO6 楼栋销量卡（激励看板）：本月订单数/本月销售额/今日销售额 -->
     <view
-      v-if="
-        session.role === 'building-manager' ||
-        session.role === 'intern-building-manager'
-      "
+      v-if="dayDuty && isManagerRole(session.role)"
       class="notify card gmv-card"
       ><view class="notify__icon gmv-icon"></view
       ><text class="notify__title">楼栋销量</text
@@ -478,7 +477,7 @@ async function logout() {
         ><text class="section-title__main">履约设置</text></view
       ></view
     ><view class="menu card"
-      ><view role="button" @tap="uni.navigateTo({ url: '/pages/leave/index' })"
+      ><view v-if="dayDuty" role="button" @tap="uni.navigateTo({ url: '/pages/leave/index' })"
         ><view class="menu__icon calendar"></view
         ><view class="menu__body"
           ><text>请假与跨楼调配</text
@@ -498,7 +497,7 @@ async function logout() {
           }}</text></view
         ></view
       >
-<view
+<view v-if="dayDuty"
         ><view class="menu__icon building"></view
         ><view class="menu__body"
           ><text>服务楼栋</text><text>{{ profile.building }}</text></view
@@ -514,6 +513,7 @@ async function logout() {
         ><text class="link-chip">修改</text></view
       ><!-- IKA57R：状态设置入口移到本页，点击直接切换（原首页入口被胶囊遮挡） --><view
         role="button"
+        v-if="dayDuty"
         @tap="toggleStatus"
         ><view class="menu__icon pulse"></view
         ><view class="menu__body"

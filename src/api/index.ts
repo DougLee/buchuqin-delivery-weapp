@@ -51,12 +51,7 @@ interface PageResult<T> {
 export const api = {
   nightOpeningRequests: () => request<import('../types').NightOpeningRequest[]>('/night-rider/night/opening-requests'),
   nightRequestOpening: (data: { requestId: string; startAt: string; endAt: string; reason: string }) => request<import('../types').NightOpeningRequest>('/night-rider/night/opening-requests', { method: 'POST', data }),
-  businessContext: () => request<{
-    staffId?: string; staffRole?: StaffRole; canSwitchWorkspace?: boolean;
-    nightEnabled: boolean; hasNightHistory?: boolean;
-    mode: 'day' | 'night' | 'rest'; hasNightStore: boolean; campusName: string;
-    nightStartAt: string | null; nightEndAt: string | null; reason: string;
-  }>('/fulfillment/business-context'),
+  businessContext: () => request<import('../utils/nightMode').BizContext>('/fulfillment/business-context'),
   /** 微信员工登录（IK8W5Q）：appid 路由到履约端凭证；openid 未绑定 Staff 时 404 */
   wechatStaffLogin: (code: string) =>
     request<WechatLoginResult>("/auth/wechat-login", {

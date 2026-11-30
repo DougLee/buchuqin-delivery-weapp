@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import { onLoad } from "@dcloudio/uni-app";
+import { ensureDayDuty } from "../../utils/nightMode";
 import { api } from "../../api";
 import { isBindRequired } from "../../stores/session";
 import { useSessionStore } from "../../stores/session";
@@ -30,6 +31,7 @@ onLoad(async (q) => {
   }
   try {
     await session.ensure();
+    if (!await ensureDayDuty()) return;
     state.value = "ready";
   } catch (e) {
     if (isBindRequired(e)) {

@@ -7,6 +7,8 @@ export type NightSection = "home" | "orders" | "income" | "profile";
 export interface BizContext {
   staffId?: string;
   staffRole?: StaffRole;
+  dayDuty?: boolean;
+  canManageNightStore?: boolean;
   canSwitchWorkspace?: boolean;
   nightEnabled: boolean;
   hasNightHistory?: boolean;
@@ -27,13 +29,19 @@ const DAY_SECTIONS: Record<string, string> = {
   "pages/tasks/index": "orders",
   "pages/income/index": "income",
 };
+const NIGHT_HISTORY_PAGES = new Set([
+  "pages/night/orders-tab", "pages/night/income-tab", "pages/night/order-detail",
+  "pages/night/aftersales", "pages/night/stock-orders", "pages/night/deposit", "pages/night/inventory",
+]);
+const DAY_DETAIL_PAGES = new Set(["pages/task/detail", "pages/arrive/scan", "pages/leave/index"]);
 const SELECTION_PREFIX = "staffWorkspace:";
 let lastContext: { token: string; context: BizContext } | undefined;
 let lastSwitchAt = 0;
 let switching = false;
 export function fallbackContext(): BizContext {
   return {
-    mode: "day",
+    mode: "rest",
+    dayDuty: false,
     hasNightStore: false,
     nightEnabled: false,
     campusName: "",
@@ -43,16 +51,24 @@ export function fallbackContext(): BizContext {
   };
 }
 /** 实际角色与绑定资格由服务端核验，不使用前端默认角色推断权限。 */
-export function canSwitchWorkspace(ctx?: BizContext): boolean {
+export function canManageNightStore(ctx?: BizContext): boolean {
   return Boolean(
     uni.getStorageSync("staffToken") &&
     ctx?.staffId &&
     ctx.nightEnabled === true &&
     ctx.staffRole === "building-manager" &&
     ctx.hasNightStore &&
-    ctx.canSwitchWorkspace === true,
+    (ctx.canManageNightStore ?? ctx.canSwitchWorkspace) === true,
   );
 }
+export function canSwitchWorkspace(ctx?: BizContext): boolean {
+  return canManageNightStore(ctx) && ctx?.dayDuty !== false && ctx?.canSwitchWorkspace === true;
+}
+
+export function currentBizContext(): BizContext | undefined {
+  return lastContext?.token === uni.getStorageSync("staffToken") ? lastContext?.context : undefined;
+}
+
 function acceptContext(ctx: BizContext, token: string) {
   if (!token || token !== uni.getStorageSync("staffToken")) return false;
   lastContext = { token, context: ctx };
@@ -84,7 +100,7 @@ export function workspaceOf(ctx: BizContext): Workspace {
     const selected = uni.getStorageSync(SELECTION_PREFIX + ctx.staffId);
     if (selected === "day" || selected === "night") return selected;
   }
-  return canSwitchWorkspace(ctx) && ctx.mode === "night" ? "night" : "day";
+  return canManageNightStore(ctx) && (ctx.dayDuty === false || ctx.mode === "night") ? "night" : "day";
 }
 
 /** 历史读取与收尾不授予新增经营资格。 */
@@ -97,9 +113,9 @@ async function loadNightAccess(history: boolean): Promise<BizContext | undefined
   try {
     const ctx = await api.businessContext();
     if (!acceptContext(ctx, token)) return;
-    if (canSwitchWorkspace(ctx) || (history && canViewNightHistory(ctx))) return ctx;
+    if (canManageNightStore(ctx) || (history && canViewNightHistory(ctx))) return ctx;
     uni.showToast({ title: ctx.nightEnabled ? '暂无夜宵经营资格' : '本校区未开通夜宵服务', icon: 'none' });
-    uni.reLaunch({ url: '/pages/index/index' });
+    uni.reLaunch({ url: ctx.dayDuty === false ? '/pages/profile/index' : '/pages/index/index' });
   } catch { uni.showToast({ title: '夜宵经营资格校验失败，请重试', icon: 'none' }); }
 }
 export async function ensureNightCampus(): Promise<boolean> { return !!await loadNightAccess(false); }
@@ -167,9 +183,17 @@ export async function switchWorkspace(target: Workspace): Promise<boolean> {
     switching = false;
   }
 }
+/** 白天详情和扫码链接可能从消息或二维码直接打开。 */
+export async function ensureDayDuty(): Promise<boolean> {
+  const ctx = await fetchBizContext();
+  if (ctx.dayDuty !== false) return true;
+  switchGuarded(canManageNightStore(ctx) ? NIGHT_PAGE_OF.home : "/pages/profile/index");
+  return false;
+}
+
 export async function dayTabGuard(
   section: "home" | "orders" | "income",
-): Promise<Workspace> {
+): Promise<Workspace | "profile"> {
   try {
     await useSessionStore().ensure();
   } catch {
@@ -180,6 +204,10 @@ export async function dayTabGuard(
   if (workspaceOf(ctx) === "night") {
     switchGuarded(NIGHT_PAGE_OF[section]);
     return "night";
+  }
+  if (ctx.dayDuty === false) {
+    switchGuarded("/pages/profile/index");
+    return "profile";
   }
   uni.showTabBar({ fail: () => {} });
   return "day";
@@ -204,13 +232,22 @@ export function syncWorkspaceMode(ctx: BizContext): void {
   const pages = getCurrentPages(),
     route = pages[pages.length - 1]?.route ?? "";
   const workspace = workspaceOf(ctx);
+  const landingPage = ctx.dayDuty === false ? "/pages/profile/index" : "/pages/index/index";
+  if (route.startsWith("pages/night/") && !canManageNightStore(ctx)) {
+    if (!(NIGHT_HISTORY_PAGES.has(route) && canViewNightHistory(ctx))) switchGuarded(landingPage);
+    return;
+  }
+  if (ctx.dayDuty === false && (DAY_DETAIL_PAGES.has(route) || (!canManageNightStore(ctx) && DAY_SECTIONS[route]))) {
+    switchGuarded(canManageNightStore(ctx) ? NIGHT_PAGE_OF.home : landingPage);
+    return;
+  }
   if (workspace === "night" && DAY_SECTIONS[route])
     switchGuarded(NIGHT_PAGE_OF[DAY_SECTIONS[route]]);
   if (
     workspace === "day" &&
     Object.values(NIGHT_PAGE_OF).some((url) => url.slice(1) === route)
   ) {
-    if (canViewNightHistory(ctx) && [NIGHT_PAGE_OF.orders, NIGHT_PAGE_OF.income].some(url => url.slice(1) === route)) return;
-    switchGuarded("/pages/index/index");
+    if (canViewNightHistory(ctx) && NIGHT_HISTORY_PAGES.has(route)) return;
+    switchGuarded(landingPage);
   }
 }
