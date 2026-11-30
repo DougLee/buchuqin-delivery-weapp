@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
-import { onShow } from "@dcloudio/uni-app";
+import { onHide, onShow } from "@dcloudio/uni-app";
 import { api } from "../../api";
 import { isRetryable } from "../../api/request";
 import { useSessionStore, isBindRequired } from "../../stores/session";
@@ -17,10 +17,11 @@ import type { Performance, StaffProfile, StaffStatus } from "../../types";
 /* V4 夜宵模式：本页为白天/夜宵共享 tab 页——夜宵模式渲染深色主题变体 +
    夜宵经营分组（楼长资格），白天端渲染零变化 */
 import NightTabBar from "../../components/NightTabBar.vue";
-import { canManageNightStore, canViewNightHistory, clearWorkspaceSelection, fetchBizContext, workspaceOf, type BizContext } from "../../utils/nightMode";
+import { canManageNightStore, canViewNightHistory, clearWorkspaceSelection, currentBizContext, fetchBizContext, workspaceOf, type BizContext } from "../../utils/nightMode";
+import { businessScopeKey } from "../../utils/workspaceScope";
 import { nightStoreStatusText } from "../../utils/night";
 import { fenToYuan } from "../../utils/money";
-import type { NightDashboard, NightProduct } from "../../types";
+import type { NightDashboard } from "../../types";
 const session = useSessionStore(),
   profile = ref<StaffProfile>(),
   performance = ref<Performance>(),
@@ -44,47 +45,88 @@ const statusText: Record<StaffStatus, string> = {
 const excellent = computed(
   () => (performance.value?.onTimeRate ?? 0) >= 95,
 );
+let scope = "";
+let visit = 0;
+let profileRevision = 0;
+let visible = false;
+const performanceError = ref(false);
+const staffRole = computed(() => currentBizContext()?.staffRole ?? session.role);
+function clearData() {
+  profile.value = undefined;
+  performance.value = undefined;
+  performanceError.value = false;
+  quota.value = null;
+  gzhBound.value = null;
+  nightDash.value = undefined;
+  nightProductCount.value = undefined;
+  aftersalePending.value = 0;
+  phoneSheetOpen.value = false;
+}
+function isCurrent(run: number) {
+  return run === visit && !!scope && scope === businessScopeKey(currentBizContext());
+}
+async function loadPerformance(run: number) {
+  performanceError.value = false;
+  try {
+    const result = await api.performance(staffRole.value);
+    if (isCurrent(run) && dayDuty.value) performance.value = result;
+  } catch (e) {
+    if (!isCurrent(run)) return;
+    performanceError.value = isRetryable(e);
+    if (!performanceError.value) performance.value = undefined;
+  }
+}
 async function load() {
+  const run = ++visit;
+  const cached = currentBizContext();
+  bindScope(cached);
+  // 旧 API 未带校区/楼栋/门店标识时无法判断调配，回访保守重取。
+  if (cached?.buildingId === undefined || !cached.campusId || cached.nightStoreId === undefined) clearData();
   guest.value = false;
   error.value = false;
-  loading.value = true;
+  loading.value = !profile.value;
   try {
     await session.ensure();
+    if (run !== visit) return;
     const ctx = await fetchBizContext();
-    updateBusinessContext(ctx);
-    if (!ctx.staffId) {
-      error.value = true;
-      return;
-    }
-    void loadNightSummary();
-    profile.value = await api.profile(session.role);
-    // 道哥 2026-11-02：组织下发模板换进授权工具——「＋补充」点授权用
-    // 本组织模板（与后端发送同源），不再用硬编码 org-a 默认值
-    setNotifyTemplateId(profile.value?.notifyTemplateId);
-    performance.value = dayDuty.value ? await api.performance(session.role) : undefined;
-    // IKDQP9：接单通知额度卡刷新（拉不到不影响本页主内容，保持缓存值）
-    void loadQuota();
+    if (run !== visit) return;
+    bindScope(ctx);
+    if (!scope) { error.value = true; return; }
+    // 优先发出员工资料请求；绩效和经营摘要各自刷新。
+    const revision = profileRevision;
+    const profileRequest = api.profile(staffRole.value);
+    if (dayDuty.value) void loadPerformance(run);
+    if (hasNightStore.value) void loadNightSummary(run);
+    const result = await profileRequest;
+    if (!isCurrent(run)) return;
+    if (revision === profileRevision) profile.value = result;
+    setNotifyTemplateId(result.notifyTemplateId);
+    void loadQuota(run);
   } catch (e) {
-    // IKC4IN：游客进引导态；ADR-0005(IKA00R)：网络/服务故障进整页错误态
+    if (run !== visit) return;
     if (isBindRequired(e)) {
+      clearData();
       guest.value = true;
       applyNightChrome(false);
+    } else {
+      if (!isRetryable(e)) clearData();
+      error.value = true;
     }
-    else if (isRetryable(e)) error.value = true;
   } finally {
-    loading.value = false;
+    if (run === visit) loading.value = false;
   }
 }
 /* ---------- IKDQP9 接单通知额度卡：常显，「＋补充」一次攒 5 条可连点 ---------- */
-const quota = ref<number | null>(getCachedQuota());
+const quota = ref<number | null>(null);
 const adding = ref(false);
 /** IKI3ZP：服务号绑定状态（null=未拉到不显示引导）；二维码未配置则整块不出现 */
 const gzhBound = ref<boolean | null>(null);
 /** IKP34J：二维码按员工所属组织解析（未配置回落平台兜底），空串不展示引导 */
 const gzhQrcode = computed(() => gzhQrcodeOf(profile.value));
-async function loadQuota() {
+async function loadQuota(run: number) {
   try {
     const info = await fetchQuota();
+    if (!isCurrent(run)) return;
     quota.value = info.quota;
     gzhBound.value = !!info.gzhBound;
   } catch {
@@ -101,8 +143,10 @@ async function addQuota() {
   adding.value = true;
   // 一击一条（道哥反馈弹窗体验）：未勾「总是保持」每次授权必弹窗，
   // 一次攒 1 条由用户节奏自控；勾过的用户无窗可连点速攒
+  const owner = scope;
   const ok = await grantTimes(1);
   adding.value = false;
+  if (owner !== businessScopeKey(currentBizContext())) return;
   quota.value = getCachedQuota(); // grantTimes 内已刷新缓存，实时更新数字
   if (ok > 0) uni.showToast({ title: `已补充 ${ok} 条`, icon: "none" });
   else
@@ -123,16 +167,16 @@ const hasNightStore = ref(false);
 const hasNightHistory = ref(false);
 /** 分组实时摘要（押金/库存货值/额度/商品种数），拉不到显示 "--" */
 const nightDash = ref<NightDashboard>();
-const nightProducts = ref<NightProduct[]>();
+const nightProductCount = ref<number>();
 /** 夜宵经营分组摘要行 */
 const nightDepositLine = computed(() =>
   nightDash.value ? `¥${fenToYuan(nightDash.value.deposit)} · 可进货额度 ¥${fenToYuan(Math.max(0, nightDash.value.deposit - nightDash.value.stockValue))}` : "押金与进货额度",
 );
 const nightStockLine = computed(() => {
   const d = nightDash.value;
-  const ps = nightProducts.value;
+  const kinds = nightProductCount.value;
   if (!d) return "库存货值与商品";
-  const count = ps ? `${ps.length} 种商品` : "-- 种商品";
+  const count = kinds === undefined ? "-- 种商品" : `${kinds} 种商品`;
   return `库存货值 ¥${fenToYuan(d.stockValue)} · ${count}`;
 });
 /** 夜宵售后待处理数（IKXW9K）：入口角标 + 摘要行 */
@@ -141,7 +185,10 @@ const aftersaleLine = computed(() =>
   aftersalePending.value ? `${aftersalePending.value} 单待处理` : "同意 · 拒绝 · 转交平台",
 );
 /** 夜宵模式导航栏与原生 tabBar 切换（仅 tab 页有效）：深底白字 / 恢复白天 */
+let appliedNightChrome: boolean | undefined;
 function applyNightChrome(on: boolean) {
+  if (appliedNightChrome === on) return;
+  appliedNightChrome = on;
   if (on) {
     uni.hideTabBar({ fail: () => {} });
     uni.setNavigationBarColor({
@@ -158,41 +205,48 @@ function applyNightChrome(on: boolean) {
     });
   }
 }
-async function loadNightSummary() {
-  nightDash.value = undefined;
-  nightProducts.value = undefined;
-  aftersalePending.value = 0;
-  if (!hasNightStore.value) return;
+async function loadNightSummary(run: number) {
   const [dashboard, products, summary] = await Promise.all([
     api.nightDashboard().catch(() => undefined),
     api.nightProducts().catch(() => undefined),
     api.nightAfterSalesSummary().catch(() => undefined),
   ]);
-  if (!hasNightStore.value) return;
-  nightDash.value = dashboard;
-  nightProducts.value = products;
-  aftersalePending.value = summary?.pending ?? 0;
+  if (!isCurrent(run) || !hasNightStore.value) return;
+  if (dashboard) nightDash.value = dashboard;
+  if (products) nightProductCount.value = products.length;
+  if (summary) aftersalePending.value = summary.pending;
+}
+function bindScope(ctx?: BizContext) {
+  const next = businessScopeKey(ctx);
+  if (next !== scope) { scope = next; clearData(); }
+  dayDuty.value = !!ctx?.staffId && ctx.dayDuty !== false;
+  hasNightStore.value = canManageNightStore(ctx);
+  hasNightHistory.value = !!ctx && !ctx.nightEnabled && canViewNightHistory(ctx);
+  nightMode.value = !!ctx && workspaceOf(ctx) === "night";
+  if (visible && ctx) applyNightChrome(nightMode.value || (!!ctx.staffId && !dayDuty.value));
 }
 function updateBusinessContext(ctx: BizContext) {
-  dayDuty.value = ctx.dayDuty !== false;
-  hasNightStore.value = canManageNightStore(ctx);
-  hasNightHistory.value = !ctx.nightEnabled && canViewNightHistory(ctx);
-  nightMode.value = workspaceOf(ctx) === "night";
-  const pages = getCurrentPages();
-  if (pages[pages.length - 1]?.route === 'pages/profile/index')
-    applyNightChrome(nightMode.value || !dayDuty.value);
+  const previous = scope;
+  bindScope(ctx);
+  if (previous === scope || (!previous && !error.value && !guest.value)) return;
+  // 在查看期间调楼、撤销职责或退出账号时，废弃旧资料和所有在途摘要。
+  visit++;
+  if (visible && scope) void load();
+  else { loading.value = false; error.value = visible; }
 }
 onMounted(() => uni.$on('business:context', updateBusinessContext));
-onUnmounted(() => uni.$off('business:context', updateBusinessContext));
+onUnmounted(() => { visit++; uni.$off('business:context', updateBusinessContext); });
 /** 夜宵分组行跳转（navigateTo 二级页，保留返回栈） */
 const goNightPage = (url: string) => uni.navigateTo({ url });
-onShow(load);
+onShow(() => { visible = true; return load(); });
+onHide(() => { visible = false; appliedNightChrome = undefined; });
 /** 访客登录入口（IKC4IN）：用户自主点击后进登录页 */
 const goLogin = () => uni.navigateTo({ url: "/pages/login/index" });
 /** 上下线切换（IKA57R，自首页迁入）：三态 ActionSheet + 确认，真实 staff.status */
 const statusBusy = ref(false);
 function toggleStatus() {
   if (statusBusy.value || !profile.value) return;
+  const owner = scope;
   const options: Array<[StaffStatus, string]> = [
     ["online", "上线接单"],
     ["paused", "暂停接单"],
@@ -207,12 +261,13 @@ function toggleStatus() {
         title: "切换工作状态",
         content: `确定切换为「${next[1]}」吗？`,
         success: async (m) => {
-          if (!m.confirm || statusBusy.value) return;
+          if (!m.confirm || statusBusy.value || owner !== businessScopeKey(currentBizContext())) return;
           statusBusy.value = true;
           try {
             const updated = await api.updateStatus(next[0]);
-            if (profile.value)
-              profile.value = { ...profile.value, ...updated };
+            if (owner !== businessScopeKey(currentBizContext()) || !profile.value) return;
+            profileRevision++;
+            profile.value = { ...profile.value, ...updated };
             uni.showToast({ title: `已${next[1]}`, icon: "success" });
           } catch {
             // ADR-0005(IKA00R)：失败原因 request 层已 toast，这里只防未处理拒绝
@@ -230,7 +285,9 @@ function toggleStatus() {
 const phoneSaving = ref(false);
 const phoneSheetOpen = ref(false);
 const phoneInput = ref("");
-function applyPhone(profile0: Partial<StaffProfile> | undefined) {
+function applyPhone(profile0: Partial<StaffProfile> | undefined, owner: string) {
+  if (owner !== businessScopeKey(currentBizContext())) return;
+  profileRevision++;
   if (profile0 && profile.value)
     profile.value = { ...profile.value, phone: profile0.phone ?? "" };
   phoneSheetOpen.value = false;
@@ -249,9 +306,10 @@ async function submitPhoneInput() {
     uni.showToast({ title: "请输入正确的手机号或座机", icon: "none" });
     return;
   }
+  const owner = scope;
   phoneSaving.value = true;
   try {
-    applyPhone(await api.updateMyProfilePhone(phone));
+    applyPhone(await api.updateMyProfilePhone(phone), owner);
   } catch {
     // ADR-0005(IKA00R)：失败原因 request 层已 toast，这里只防未处理拒绝
   } finally {
@@ -263,9 +321,10 @@ async function submitPhoneInput() {
 async function onWechatPhone(e: { detail: { code?: string; errMsg?: string } }) {
   const code = e.detail.code;
   if (!code || phoneSaving.value || !profile.value) return; // 拒绝授权/fail：静默
+  const owner = scope;
   phoneSaving.value = true;
   try {
-    applyPhone(await api.fetchMyPhoneByWechat(code));
+    applyPhone(await api.fetchMyPhoneByWechat(code), owner);
   } catch {
     uni.showToast({ title: "获取失败，请手动输入", icon: "none" });
   } finally {
@@ -310,7 +369,7 @@ async function logout() {
   <!-- V4：四个渲染态根节点都带 profile--night 钩子（夜宵模式整页深色变体）；
        NightTabBar 在夜宵模式下常挂（原生 tabBar 已隐藏），白天端不渲染 -->
   <NightTabBar v-if="nightMode" active="profile" />
-  <view v-if="error" class="page profile" :class="{ 'profile--night': nightMode }"
+  <view v-if="error && !profile" class="page profile" :class="{ 'profile--night': nightMode }"
     ><view class="retry card" role="button" @tap="load"
       ><text class="retry__title">加载失败</text
       ><text class="retry__sub">网络异常或服务暂不可用，点击重试</text></view
@@ -329,7 +388,8 @@ async function logout() {
     </view>
   </view>
   <view v-else-if="profile" class="page profile" :class="{ 'profile--night': nightMode }"
-    ><view class="profile-card"
+    ><view v-if="error" class="muted" role="button" @tap="load">资料刷新失败，点击重试</view>
+    <view class="profile-card"
       ><view class="person"
         ><view class="avatar"
           ><text>{{ profile.name.slice(0, 1) }}</text
@@ -341,11 +401,11 @@ async function logout() {
           ></view
         ></view
       ><!-- IK8W5V：徽章按真实绩效（准时率≥95）显示 -->
-<view v-if="dayDuty && excellent" class="badge">优秀履约员</view><view v-if="session.role === 'intern-building-manager'" class="badge badge--intern">实习</view></view
+<view v-if="dayDuty && excellent" class="badge">优秀履约员</view><view v-if="staffRole === 'intern-building-manager'" class="badge badge--intern">实习</view></view
     ><view v-if="!dayDuty && !hasNightStore" class="notify card"><text>当前没有可经营的夜宵店，请联系校区管理员。</text></view
     ><view v-if="dayDuty" class="kpi card"
       ><view
-        ><text>{{ Math.round(performance?.onTimeRate ?? 0) }}%</text
+        ><text>{{ performance ? Math.round(performance.onTimeRate) + "%" : "—" }}</text
         ><text>准时率</text></view
       ><view
         ><text>{{
@@ -355,27 +415,28 @@ async function logout() {
         }}</text
         ><text>凭证完整率</text></view
       ><view
-        ><text>{{ performance?.completed ?? 0 }}</text
+        ><text>{{ performance?.completed ?? "—" }}</text
         ><text>今日完成</text></view
       ></view
-    ><!-- IKIRO6 楼栋销量卡（激励看板）：本月订单数/本月销售额/今日销售额 -->
+    ><view v-if="dayDuty && performanceError" class="muted" role="button" @tap="load">绩效刷新失败，点击重试</view>
+    <!-- IKIRO6 楼栋销量卡（激励看板）：本月订单数/本月销售额/今日销售额 -->
     <view
-      v-if="dayDuty && isManagerRole(session.role)"
+      v-if="dayDuty && isManagerRole(staffRole)"
       class="notify card gmv-card"
       ><view class="notify__icon gmv-icon"></view
       ><text class="notify__title">楼栋销量</text
       ><view class="gmv-nums"
         ><view class="gmv-nums__item"
-          ><text class="gmv-nums__num">{{ performance?.monthOrders ?? 0 }}</text
+          ><text class="gmv-nums__num">{{ performance ? (performance.monthOrders ?? 0) : "—" }}</text
           ><text class="gmv-nums__unit">本月订单</text></view
         ><view class="gmv-nums__item"
           ><text class="gmv-nums__num gmv-nums__num--gmv">¥{{
-            ((performance?.monthGmv ?? 0) / 100).toFixed(2)
+            performance ? ((performance.monthGmv ?? 0) / 100).toFixed(2) : "—"
           }}</text
           ><text class="gmv-nums__unit">本月销售额</text></view
         ><view class="gmv-nums__item"
           ><text class="gmv-nums__num">¥{{
-            ((performance?.todayGmv ?? 0) / 100).toFixed(2)
+            performance ? ((performance.todayGmv ?? 0) / 100).toFixed(2) : "—"
           }}</text
           ><text class="gmv-nums__unit">今日销售额</text></view
         ></view

@@ -12,7 +12,8 @@ function fixture() {
   let nightCalls = 0, tasksCalls = 0;
   const api = { businessContext: async () => nextContext ? nextContext() : { staffId: token, hasNightStore: true, nightEnabled: true }, nightOrders: async () => { nightCalls++; return nextNight ? nextNight() : { total: count }; }, tasksPage: async () => { tasksCalls++; return nextDay ? nextDay() : { total: dayCount }; }, availableTasks: async () => Array(dayCount).fill({}) };
   const exports = {};
-  vm.runInNewContext(compiled, { exports, Promise, uni: { getStorageSync: () => token, vibrateShort() {}, showToast: value => toasts.push(value.title), $emit: event => events.push(event) }, setInterval: fn => { interval = fn; return 1; }, clearInterval: () => { interval = undefined; }, require(name) { if (name === '../api') return { api }; if (name === '../stores/session') return { useSessionStore: () => ({ role }) }; if (name === '../types') return { isManagerRole: role => ['building-manager', 'intern-building-manager'].includes(role) }; if (name === './nightMode') return {
+  vm.runInNewContext(compiled, { exports, Promise, uni: { getStorageSync: () => token, vibrateShort() {}, showToast: value => toasts.push(value.title), $emit: event => events.push(event) }, setInterval: fn => { interval = fn; return 1; }, clearInterval: () => { interval = undefined; }, require(name) { if (name === '../api') return { api }; if (name === './workspaceScope') return { businessScopeKey: ctx => ctx ? JSON.stringify([token,ctx.staffId,ctx.buildingId,ctx.nightStoreId,ctx.dayDuty,ctx.hasNightStore]) : "" }; if (name === '../stores/session') return { useSessionStore: () => ({ role }) }; if (name === '../types') return { isManagerRole: role => ['building-manager', 'intern-building-manager'].includes(role) }; if (name === './nightMode') return {
+      refreshBizContext: api.businessContext,
       syncWorkspaceMode: context => { verified = { token, context }; contexts.push(context.staffId); },
       currentBizContext: () => verified?.token === token ? verified.context : undefined,
       canViewNightHistory: context => context.hasNightStore && (context.nightEnabled || context.hasNightHistory),
@@ -159,4 +160,17 @@ test('仅夜店负责人从首拍起只检查夜单，撤销夜店指派后清�
   assert.equal(f.tasksCalls, 1);
   assert.deepEqual(f.events, ['night:new-orders']);
   f.module.stopPolling();
+});
+
+test('调到另一楼栋或门店时重新建立基线并丢弃原门店晚到的待接单计数', async () => {
+  const f = fixture();
+  const store = id => ({ staffId: 'manager', nightStoreId: id, hasNightStore: true, nightEnabled: true });
+  f.setContext(async () => store('a')); f.module.startPolling(); await flush();
+  let finish;
+  f.setNight(() => new Promise(resolve => { finish = resolve; })); await f.tick();
+  f.setContext(async () => store('b')); f.setNight(undefined); f.setCount(12);
+  await f.tick(); finish({ total: 100 }); await flush();
+  assert.deepEqual(f.events, []);
+  f.setCount(13); await f.tick();
+  assert.deepEqual(f.events, ['night:new-orders']); f.module.stopPolling();
 });

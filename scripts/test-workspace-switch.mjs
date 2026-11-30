@@ -3,9 +3,14 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
+import { createPinia, defineStore } from "pinia";
+import { shallowRef } from "vue";
 
-const source = fs.readFileSync(new URL("../src/utils/nightMode.ts", import.meta.url), "utf8");
-const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText;
+function compile(path) {
+  return ts.transpileModule(fs.readFileSync(new URL(path, import.meta.url), "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText;
+}
+const compiled = compile("../src/utils/nightMode.ts");
+const compiledStore = compile("../src/stores/businessContext.ts");
 const context = (overrides = {}) => ({ staffId: "manager-a", staffRole: "building-manager", canSwitchWorkspace: true, hasNightStore: true, nightEnabled: true, mode: "night", campusName: "测试校区", nightStartAt: "20:00", nightEndAt: "03:00", reason: "", ...overrides });
 function fixture() {
   const storage = new Map([["staffToken", "session-a"]]), navigation = [], toasts = [], events = [];
@@ -21,8 +26,15 @@ function fixture() {
     reLaunch: navigate("reLaunch"), switchTab: navigate("switchTab"), hideTabBar() {}, showTabBar() {}, hideHomeButton() {},
     showToast: value => toasts.push(value), $emit: (...args) => events.push(args),
   };
+  const pinia = createPinia(), store = {};
+  vm.runInNewContext(compiledStore, { exports: store, require(name) {
+    if (name === "pinia") return { defineStore: (...args) => { const use = defineStore(...args); return () => use(pinia); } };
+    if (name === "vue") return { shallowRef };
+    if (name === "../api") return { api };
+    throw Error(name);
+  }, uni, Date, Promise });
   const exports = {};
-  vm.runInNewContext(compiled, { exports, require(name) { if (name === "../api") return { api }; if (name === "../stores/session") return { useSessionStore: () => ({ ensure: async () => {} }) }; throw new Error(name); }, uni, getCurrentPages: () => [{ route }], Date, Promise });
+  vm.runInNewContext(compiled, { exports, require(name) { if (name === "../stores/businessContext") return store; if (name === "../stores/session") return { useSessionStore: () => ({ ensure: async () => {} }) }; throw new Error(name); }, uni, getCurrentPages: () => [{ route }], Date, Promise });
   return { module: exports, storage, navigation, toasts, events, setContext: value => current = value, setRoute: value => route = value, failNavigation: () => failNavigation = true, setResponse: value => response = value };
 }
 
@@ -64,7 +76,7 @@ test("选择按服务端员工ID隔离，换登录会话不会复用其他账号
 test("解绑或降为实习楼长后清理手动选择，不显示入口且不能手动切换", async () => {
   const f = fixture(); await f.module.switchWorkspace("day");
   const revoked = context({ staffRole: "intern-building-manager", canSwitchWorkspace: false }); f.setContext(revoked);
-  await f.module.fetchBizContext();
+  await f.module.refreshBizContext();
   assert.equal(f.storage.has("staffWorkspace:manager-a"), false);
   assert.equal(await f.module.switchWorkspace("night"), false);
   assert.equal(f.navigation.length, 1);
@@ -202,4 +214,70 @@ test("已登录但首次核验断网时留在可重试的个人中心，不加�
   assert.equal(await f.module.dayTabGuard("home"), "profile");
   assert.equal(await f.module.ensureDayDuty(), false);
   assert.equal(f.navigation[0].url, "/pages/profile/index");
+});
+
+test("首页、底栏和首拍共用一次请求，再次切页可立即使用相同会话的权限", async () => {
+  const f = fixture();
+  let calls = 0, finish;
+  f.setResponse(() => { calls++; return new Promise(resolve => { finish = resolve; }); });
+  const reads = [f.module.fetchBizContext(), f.module.refreshBizContext(), f.module.nightHistoryContext("tab")];
+  assert.equal(calls, 1);
+  finish(context());
+  assert.ok((await Promise.all(reads)).every(ctx => ctx.staffId === "manager-a"));
+  const pending = f.module.refreshBizContext();
+  assert.equal((await f.module.fetchBizContext()).staffId, "manager-a");
+  assert.equal(await f.module.ensureNightCampus("tab"), true);
+  assert.equal(calls, 2);
+  finish(context({ canSwitchWorkspace: false, hasNightStore: false }));
+  await pending;
+  assert.equal(await f.module.ensureNightCampus("tab"), false);
+  assert.equal(calls, 2);
+});
+
+test("换账号或清除会话后，不采纳更晚返回的旧权限", async () => {
+  const f = fixture(), resolvers = [];
+  f.setResponse(() => new Promise(resolve => resolvers.push(resolve)));
+  const first = f.module.refreshBizContext();
+  f.module.clearWorkspaceSelection();
+  const replacement = f.module.refreshBizContext();
+  f.storage.set("staffToken", "session-b");
+  const second = f.module.refreshBizContext();
+  resolvers[2](context({ staffId: "manager-b" })); await second;
+  resolvers[0](context()); resolvers[1](context());
+  assert.equal(await first, undefined); assert.equal(await replacement, undefined);
+  assert.equal(f.module.currentBizContext().staffId, "manager-b");
+  assert.equal(f.events.filter(([name]) => name === "business:context").length, 1);
+});
+
+test("权限接口明确拒绝后立即清空，首次离线不会获得旧夜店资料", async () => {
+  const f = fixture();
+  await f.module.fetchBizContext();
+  f.setResponse(() => Promise.reject(Object.assign(Error("denied"), { status: 403 })));
+  await assert.rejects(f.module.refreshBizContext());
+  assert.equal(f.module.currentBizContext(), undefined);
+  assert.equal(f.events.filter(([name]) => name === "business:context").at(-1)[1].dayDuty, false);
+  assert.equal(await f.module.ensureNightCampus("tab"), false);
+});
+
+test("同角色调楼或换店时退出原详情，仅营业时段更新保留正在操作的详情", () => {
+  const f = fixture(), previous = context({ campusId: "c", buildingId: "b1", nightStoreId: "s1" });
+  f.setRoute("pages/night/stock");
+  f.module.onBusinessContextChange({ ...previous, mode: "day" }, previous);
+  assert.equal(f.navigation.length, 0);
+  f.module.onBusinessContextChange({ ...previous, nightStoreId: "s2" }, previous);
+  assert.equal(f.navigation.at(-1).url, "/pages/night/home");
+  f.setRoute("pages/task/detail");
+  f.module.onBusinessContextChange({ ...previous, mode: "day", buildingId: "b2" }, previous);
+  assert.equal(f.navigation.at(-1).url, "/pages/index/index");
+});
+
+test("同一楼长调楼后重载当前白天工作台或收入，普通页面刷新不会重启", () => {
+  for (const route of ["pages/index/index", "pages/income/index"]) {
+    const f = fixture(), original = context({ mode: "day", buildingId: "a" });
+    f.setRoute(route);
+    f.module.onBusinessContextChange({ ...original }, original);
+    assert.equal(f.navigation.length, 0);
+    f.module.onBusinessContextChange({ ...original, buildingId: "b" }, original);
+    assert.equal(f.navigation.at(-1).url, "/" + route);
+  }
 });

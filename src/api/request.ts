@@ -1,4 +1,6 @@
 import type { ApiResult } from "../types";
+import { useBusinessContextStore } from "../stores/businessContext";
+import { businessScopeKey } from "../utils/workspaceScope";
 export const baseURL =
   // 本机 API 固定 3100（3000 被占），dev 裸跑不再需要前置 VITE_API_BASE_URL；生产构建同源相对路径 /api/v1
   import.meta.env.VITE_API_BASE_URL || "http://localhost:3100/api/v1";
@@ -32,40 +34,49 @@ function readableMessage(raw: unknown): string {
 // IKLE1J（审查报告 P0）：单飞+失败冷却——token 过期瞬间轮询/工作台/任务页
 // 并发 401，各自重登会烧光登录限流（10 次/分）陷入 429 锁死。并发 401 共享
 // 同一 in-flight Promise；失败后 5s 冷却内直接拒绝并明示，不再连环撞限流。
-let reloginInFlight: Promise<string> | null = null;
-let reloginFailedAt = 0;
+type Renewal = { token: string; sameStaff: boolean };
+let unconfirmedToken: string | undefined;
+let renewal: { token: string; result: Promise<Renewal> } | undefined;
+let lastFailure: { token: string; at: number } | undefined;
 const RELOGIN_COOLDOWN_MS = 5000;
-function relogin(): Promise<string> {
-  if (reloginInFlight) return reloginInFlight;
-  if (Date.now() - reloginFailedAt < RELOGIN_COOLDOWN_MS) {
+function relogin(expired: string): Promise<Renewal> {
+  if (renewal?.token === expired) return renewal.result;
+  if (lastFailure?.token === expired && Date.now() - lastFailure.at < RELOGIN_COOLDOWN_MS) {
     uni.showToast({ title: "登录失败，请稍后重试", icon: "none" });
-    return Promise.reject(
-      new ApiError("登录失败，请稍后重试", "network"),
-    );
+    return Promise.reject(new ApiError("登录失败，请稍后重试", "network"));
   }
-  reloginInFlight = (async () => {
-    uni.removeStorageSync("staffToken");
+  const result = (async () => {
     const { useSessionStore } = await import("../stores/session");
-    await useSessionStore().ensure();
-    return uni.getStorageSync("staffToken") as string;
-  })();
-  // 成败都放行下一轮；派生 promise 已消化错误，不会 unhandled rejection
-  reloginInFlight.then(
-    () => {
-      reloginInFlight = null;
-    },
-    () => {
-      reloginInFlight = null;
-      reloginFailedAt = Date.now();
-    },
-  );
-  return reloginInFlight;
+    if (expired !== uni.getStorageSync("staffToken")) throw new Error("登录会话已变更");
+    const previous = useBusinessContextStore().current();
+    uni.$emit("staff:session-reset");
+    const next = await useSessionStore().renew(expired, previous?.staffId);
+    unconfirmedToken = next.token;
+    uni.$emit("staff:session-renewed", { from: expired, to: next.token, sameStaff: next.sameStaff, previous });
+    return next;
+  })().catch(error => {
+    if (expired === uni.getStorageSync("staffToken")) {
+      uni.removeStorageSync("staffToken");
+      uni.$emit("staff:session-reset");
+      lastFailure = { token: expired, at: Date.now() };
+    }
+    throw error;
+  }).finally(() => {
+    if (renewal?.result === result) renewal = undefined;
+  });
+  renewal = { token: expired, result };
+  return result;
 }
 export async function request<T>(
   path: string,
   options: Options = {},
 ): Promise<T> {
   const token = uni.getStorageSync("staffToken") as string;
+  const authenticating = path === "/auth/wechat-login" || path === "/auth/staff-bind";
+  const scopedWrite = options.method && options.method !== "GET" && options.method !== "HEAD"
+    && !authenticating && path !== "/auth/wechat-unbind";
+  // 请求在途时也可能更换楼栋或门店。重试依据提交时的范围。
+  const submittedScope = scopedWrite ? useBusinessContextStore().current() : undefined;
   const send = (authToken: string, retried: boolean) =>
     new Promise<T>((resolve, reject) =>
       uni.request({
@@ -76,16 +87,39 @@ export async function request<T>(
           ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
         },
         success: async (res) => {
-          // token 过期/失效：清缓存重登一次后重试
-          if (res.statusCode === 401 && !retried) {
+          const currentToken = uni.getStorageSync("staffToken") as string;
+          if (authToken && authToken !== currentToken) {
+            reject(new ApiError("登录会话已变更", "business"));
+            return;
+          }
+          // 旧账号的响应不能触发当前账号重登；认证接口本身失败应直接返回。
+          if (res.statusCode === 401 && !retried && authToken !== unconfirmedToken && !authenticating) {
             try {
-              resolve(await send(await relogin(), true));
+              const next = await relogin(authToken);
+              if (!next.sameStaff || next.token !== uni.getStorageSync("staffToken")
+                  || path === "/fulfillment/business-context") {
+                // 新会话的权限由 store 统一查询；原请求不能替另一位员工重放。
+                reject(new ApiError("登录会话已更新", "business"));
+              } else {
+                if (scopedWrite) {
+                  const current = await useBusinessContextStore().read();
+                  if (!submittedScope?.campusId || submittedScope.buildingId === undefined || submittedScope.nightStoreId === undefined
+                      || businessScopeKey(submittedScope) !== businessScopeKey(current)
+                      || next.token !== uni.getStorageSync("staffToken")) {
+                    const message = "业务范围已变更，请重新确认后操作";
+                    if (next.token === uni.getStorageSync("staffToken")) uni.showToast({ title: message, icon: "none" });
+                    throw new ApiError(message, "business");
+                  }
+                }
+                resolve(await send(next.token, true));
+              }
             } catch (error) {
               reject(error instanceof Error ? error : new Error("重新登录失败"));
             }
             return;
           }
           if (valid<T>(res.data) && res.statusCode < 300) {
+            if (path === "/fulfillment/business-context" && authToken === unconfirmedToken) unconfirmedToken = undefined;
             resolve(res.data.data);
             return;
           }
@@ -119,6 +153,14 @@ export async function request<T>(
               res.statusCode,
             );
           }
+          if (res.statusCode === 401 && authToken && authToken === currentToken && !authenticating) {
+            uni.removeStorageSync("staffToken");
+            uni.$emit("staff:session-reset");
+          }
+          if (authToken && path !== "/fulfillment/business-context" &&
+              (res.statusCode === 403 || (res.statusCode === 404 && /未绑定夜宵店|员工不存在/.test(detail)))) {
+            uni.$emit("staff:access-denied", authToken);
+          }
           // IKLE1J：401 也 toast——自动重登失败不再静默（首个 401 不会走到这里，
           // 被 401 重试分支拦下；到达分类层的 401 都是重登失败的终态）
           // 「未绑定」404 静默（道哥 2026-10-19）：首次打开必弹观感像报错——
@@ -135,6 +177,10 @@ export async function request<T>(
           reject(apiError);
         },
         fail(err) {
+          if (authToken && authToken !== uni.getStorageSync("staffToken")) {
+            reject(new ApiError("登录会话已变更", "business"));
+            return;
+          }
           // 网络层 fail（请求根本没到后端）：真实 errMsg 透出，别再用
           // "服务暂时不可用" 一刀切——合法域名未配/证书/断网是三种完全不同
           // 的修法，看不到 errMsg 只能瞎猜。reject 带原始信息供上层定位。

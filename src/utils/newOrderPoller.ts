@@ -1,7 +1,8 @@
 import { api } from "../api";
+import { businessScopeKey } from "./workspaceScope";
 import { useSessionStore } from "../stores/session";
 import { isManagerRole } from "../types";
-import { canViewNightHistory, currentBizContext, syncWorkspaceMode } from "./nightMode";
+import { canViewNightHistory, currentBizContext, refreshBizContext, syncWorkspaceMode } from "./nightMode";
 
 /**
  * 新单轮询（IKDNVW 方案A，2026-09-07 道哥）：前台期间每 30s 拉一次
@@ -18,13 +19,15 @@ let lastCount = -1;
 let lastNightCount = -1;
 let generation = 0;
 let lastToken = '';
-type PollRun = { generation: number; token: string };
+let lastScope = '';
+type PollRun = { generation: number; token: string; scope?: string };
 let dayRun: PollRun | undefined;
 let nightRun: PollRun | undefined;
 let contextRun: PollRun | undefined;
 
 function isCurrent(run: PollRun, active: PollRun | undefined) {
-  return run === active && run.generation === generation && run.token === uni.getStorageSync('staffToken');
+  return run === active && run.generation === generation && run.token === uni.getStorageSync('staffToken')
+    && (run.scope === undefined || run.scope === businessScopeKey(currentBizContext()));
 }
 
 async function pollDay(run: PollRun, manager: boolean) {
@@ -63,14 +66,20 @@ async function pollNight(run: PollRun) {
 
 function startDayPoll(run: PollRun, manager: boolean) {
   if (dayRun) return;
-  dayRun = { ...run };
+  dayRun = { ...run, scope: businessScopeKey(currentBizContext()) };
   void pollDay(dayRun, manager);
 }
 
 async function pollManagerContext(run: PollRun) {
   try {
-    const context = await api.businessContext();
-    if (!isCurrent(run, contextRun)) return;
+    const context = await refreshBizContext();
+    if (!context || !isCurrent(run, contextRun)) return;
+    const scope = businessScopeKey(context);
+    if (lastScope && lastScope !== scope) {
+      lastCount = -1; lastNightCount = -1;
+      dayRun = undefined; nightRun = undefined;
+    }
+    lastScope = scope;
     syncWorkspaceMode(context);
     if (context.dayDuty === false) {
       dayRun = undefined;
@@ -82,7 +91,7 @@ async function pollManagerContext(run: PollRun) {
       nightRun = undefined;
       lastNightCount = -1;
     } else if (!nightRun) {
-      nightRun = { ...run };
+      nightRun = { ...run, scope };
       void pollNight(nightRun);
     }
   } catch {
@@ -134,7 +143,7 @@ export function startPolling() {
 export function stopPolling() {
   generation++;
   dayRun = undefined; nightRun = undefined; contextRun = undefined;
-  lastToken = '';
+  lastToken = ''; lastScope = '';
   if (timer) clearInterval(timer);
   timer = undefined;
 }

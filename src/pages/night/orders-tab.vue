@@ -1,11 +1,15 @@
 <script setup lang="ts">
-import { nightHistoryContext } from "../../utils/nightMode";
+import { canViewNightHistory, currentBizContext, nightHistoryContext, nightTabGuard, type BizContext } from "../../utils/nightMode";
+import { businessScopeKey } from "../../utils/workspaceScope";
+import {
+  emptyOrderGroups, forgetOrderGroups, nightOrderSections, nightOrderStatuses, orderPageSize,
+  rememberOrderGroups, takeOrderGroups, type NightOrderSection, type OrderSection,
+} from "../../utils/nightOrderGroups";
 import { computed, onMounted, onUnmounted, ref } from "vue";
-import { onPullDownRefresh, onReachBottom, onShow } from "@dcloudio/uni-app";
+import { onHide, onPullDownRefresh, onReachBottom, onShow } from "@dcloudio/uni-app";
 import { api } from "../../api";
 import { useSessionStore, isBindRequired } from "../../stores/session";
 import { fenToYuan } from "../../utils/money";
-import { nightTabGuard } from "../../utils/nightMode";
 import NightTabBar from "../../components/NightTabBar.vue";
 import type { NightOrder, Task } from "../../types";
 
@@ -21,32 +25,47 @@ import type { NightOrder, Task } from "../../types";
  */
 const session = useSessionStore();
 const campusEnabled = ref(false);
-/** 当前分段：day=白天未完（条件段） pending 配送中已完成 */
-type SectionKey = "day" | "pending" | "delivering" | "done" | "history";
-const active = ref<SectionKey>("pending");
-
-const dayTasks = ref<Task[]>([]);
-const dayTotal = ref(0);
-const dayFailed = ref(false);
-const pendingOrders = ref<NightOrder[]>([]);
-const pendingTotal = ref(0);
-const deliveringOrders = ref<NightOrder[]>([]);
-const deliveringTotal = ref(0);
-const doneOrders = ref<NightOrder[]>([]);
-const doneTotal = ref(0);
-const historyOrders = ref<NightOrder[]>([]), historyTotal = ref(0);
-const pages = ref<Record<SectionKey, number>>({ day: 1, pending: 1, delivering: 1, done: 1, history: 1 });
-
-const loading = ref(false);
+const groups = ref(emptyOrderGroups());
+const active = ref<OrderSection>("pending");
+const currentGroup = computed(() => groups.value[active.value]);
+const dayTasks = computed(() => groups.value.day.items);
+const pendingTotal = computed(() => groups.value.pending.total ?? 0);
+const activeCount = computed(() => {
+  const { day, pending, delivering } = groups.value;
+  if (day.total == null || pending.total == null || delivering.total == null) return "—";
+  return day.total + pending.total + delivering.total;
+});
+const checking = ref(true);
+const initialDay = ref(true);
+const loading = computed(() => checking.value || initialDay.value || !currentGroup.value.page);
 const loadingMore = ref(false);
-const error = ref(false);
+const accessError = ref(false);
 const guest = ref(false);
-
-/** 概览右侧大数字：当前活跃单（白天未完 + 待接单 + 配送中） */
-const activeCount = computed(
-  () => dayTotal.value + pendingTotal.value + deliveringTotal.value,
-);
-
+let scope = "";
+let canRemember = false;
+let visible = false;
+let generation = 0;
+let dayLoaded = 0;
+let invalidated = false;
+const fresh = new Set<NightOrderSection>();
+const flights = new Map<NightOrderSection, { size: number; promise: Promise<void> }>();
+function resetScope() {
+  forgetOrderGroups(scope);
+  generation++;
+  scope = "";
+  canRemember = false;
+  groups.value = emptyOrderGroups();
+  campusEnabled.value = false;
+  active.value = "pending";
+  initialDay.value = true;
+  checking.value = true;
+  loadingMore.value = false;
+  flights.clear();
+  fresh.clear();
+}
+function isCurrent(run: number) {
+  return generation === run && !!scope && scope === businessScopeKey(currentBizContext());
+}
 /** 待接单按时效排序（timeoutAt 早的在前，无 timeoutAt 保持在后） */
 function sortByUrgency(list: NightOrder[]): NightOrder[] {
   return [...list].sort((a, b) => {
@@ -56,87 +75,130 @@ function sortByUrgency(list: NightOrder[]): NightOrder[] {
   });
 }
 
+function loadNightGroup(key: NightOrderSection, size: number, run: number): Promise<void> {
+  const existing = flights.get(key);
+  if (existing && existing.size >= size) return existing.promise;
+  const flight = { size, promise: Promise.resolve() };
+  flights.set(key, flight);
+  flight.promise = (async () => {
+    const group = groups.value[key];
+    if (size === orderPageSize) group.failed = false;
+    try {
+      const result = await api.nightOrders(nightOrderStatuses[key], 1, size);
+      if (!isCurrent(run) || flights.get(key) !== flight) return;
+      group.total = result.total;
+      if (size === orderPageSize || result.total <= size) {
+        group.items = key === "pending" ? sortByUrgency(result.items) : result.items;
+        group.page = 1;
+        group.failed = false;
+        fresh.add(key);
+      }
+    } catch {
+      if (isCurrent(run) && flights.get(key) === flight && size === orderPageSize) group.failed = true;
+    } finally {
+      if (flights.get(key) === flight) flights.delete(key);
+    }
+  })();
+  return flight.promise;
+}
+async function loadDay(run: number, hasDayDuty: boolean) {
+  const group = groups.value.day;
+  try {
+    const result = hasDayDuty
+      ? await api.tasksPage("unfinished", 1, orderPageSize)
+      : { items: [], total: 0 };
+    if (!isCurrent(run)) return;
+    dayLoaded = run;
+    group.items = result.items;
+    group.total = result.total;
+    group.page = 1;
+    group.failed = false;
+    if (initialDay.value && result.total > 0) active.value = "day";
+  } catch {
+    if (!isCurrent(run)) return;
+    group.failed = true;
+  }
+  if (active.value === "day" && !group.total) {
+    active.value = "pending";
+    void loadNightGroup("pending", orderPageSize, run);
+  }
+  initialDay.value = false;
+}
+
 async function load() {
-  if (loading.value) return;
+  if (scope && businessScopeKey(currentBizContext()) !== scope) resetScope();
+  const run = ++generation;
+  invalidated = false;
+  checking.value = !scope;
+  loadingMore.value = false;
+  accessError.value = false;
   guest.value = false;
-  error.value = false;
-  loading.value = true;
+  flights.clear();
+  fresh.clear();
   try {
     await session.ensure();
-    const ctx = await nightHistoryContext(); if (!ctx) return;
+    if (run !== generation) return;
+    const ctx = await nightHistoryContext("tab");
+    if (run !== generation) return;
+    if (!ctx || businessScopeKey(ctx) !== businessScopeKey(currentBizContext())) {
+      resetScope();
+      checking.value = false;
+      accessError.value = true;
+      return;
+    }
+    scope = businessScopeKey(ctx);
+    // 老版 API 没有门店/楼栋 ID 时，仅使用本次页面实时取得的数据。
+    canRemember = !!(ctx.campusId && ctx.nightStoreId && (ctx.dayDuty === false || ctx.buildingId));
+    if (checking.value) {
+      const saved = takeOrderGroups(scope);
+      if (saved && canRemember) {
+        groups.value = saved.groups;
+        if (initialDay.value) active.value = saved.active;
+        initialDay.value = false;
+      }
+    }
     campusEnabled.value = ctx.nightEnabled === true;
-    // 白天未完单（收尾段）：失败静默不渲染该段，不打断夜宵列表
-    try {
-      const day = ctx.dayDuty === false ? { items: [], total: 0 } : await api.tasksPage("unfinished", 1, 20);
-      dayTasks.value = day.items;
-      dayTotal.value = day.total;
-      dayFailed.value = false;
-    } catch {
-      dayTasks.value = [];
-      dayTotal.value = 0;
-      dayFailed.value = true;
+    checking.value = false;
+    const day = loadDay(run, ctx.dayDuty !== false);
+    // 接单按钮与下拉刷新等待当前列表，其他分组独立填充。
+    const visibleRequests: Promise<void>[] = initialDay.value || active.value === "day" ? [day] : [];
+    for (const key of nightOrderSections) {
+      // 其余分组只取总数，用户打开时再取完整首页。
+      const size = key === active.value ? orderPageSize : 1;
+      const request = loadNightGroup(key, size, run);
+      if (size === orderPageSize) visibleRequests.push(request);
     }
-    if (!dayTotal.value && active.value === "day") active.value = "pending";
-    const [p, d, done, history] = await Promise.all([
-      api.nightOrders("pending-accept", 1, 20),
-      api.nightOrders("delivering", 1, 20),
-      api.nightOrders("completed", 1, 20),
-      api.nightOrders("all", 1, 20),
-    ]);
-    pendingOrders.value = sortByUrgency(p.items);
-    pendingTotal.value = p.total;
-    deliveringOrders.value = d.items;
-    deliveringTotal.value = d.total;
-    doneOrders.value = done.items;
-    doneTotal.value = done.total;
-    historyOrders.value = history.items; historyTotal.value = history.total;
-    pages.value = { day: 1, pending: 1, delivering: 1, done: 1, history: 1 };
-    // 有白天未完单时首段默认选中（仅首次，用户手动切换后不再抢焦点）
-    if (!defaulted.value) {
-      defaulted.value = true;
-      if (dayTotal.value > 0) active.value = "day";
-    }
+    await Promise.all(visibleRequests);
   } catch (e) {
+    if (run !== generation) return;
+    resetScope();
+    checking.value = false;
     if (isBindRequired(e)) guest.value = true;
-    else error.value = true;
-  } finally {
-    loading.value = false;
+    else accessError.value = true;
   }
 }
-/** 默认分段已设置标记（白天未完默认选中只在首次生效） */
-const defaulted = ref(false);
-
-/** 分段定义：白天未完段仅在有未完单时渲染（首段且默认选中） */
+/** 白天未完仅在有单时展示；用户点选分组后，慢返回的白天单不抢焦点。 */
 const sections = computed(() => {
-  const list: Array<{
-    key: SectionKey;
-    label: string;
-    count: number;
-    warn?: boolean;
-  }> = [];
-  if (dayTotal.value > 0)
-    list.push({ key: "day", label: "白天未完", count: dayTotal.value, warn: true });
-  list.push({ key: "pending", label: "待接单", count: pendingTotal.value });
-  list.push({ key: "delivering", label: "配送中", count: deliveringTotal.value });
-  list.push({ key: "done", label: "已完成", count: doneTotal.value });
-  list.push({ key: "history", label: "全部记录", count: historyTotal.value });
-  return list;
+  const { day, pending, delivering, done, history } = groups.value;
+  const result: Array<{ key: OrderSection; label: string; count: number | null; warn?: boolean }> = [];
+  if (day.total) result.push({ key: "day", label: "白天未完", count: day.total, warn: true });
+  result.push(
+    { key: "pending", label: "待接单", count: pending.total },
+    { key: "delivering", label: "配送中", count: delivering.total },
+    { key: "done", label: "已完成", count: done.total },
+    { key: "history", label: "全部记录", count: history.total },
+  );
+  return result;
 });
-function switchSection(key: SectionKey) {
-  if (active.value === key) return;
+function switchSection(key: OrderSection) {
+  initialDay.value = false;
   active.value = key;
+  if (key !== "day" && !checking.value && isCurrent(generation) && !fresh.has(key))
+    void loadNightGroup(key, orderPageSize, generation);
 }
-
-/** 当前分段列表/总数（空态与分页脚标统一判断，对齐白天单列表流） */
-const currentList = computed<NightOrder[]>(() => {
-  if (active.value === "pending") return pendingOrders.value;
-  if (active.value === "delivering") return deliveringOrders.value;
-  if (active.value === "done") return doneOrders.value;
-  if (active.value === "history") return historyOrders.value;
-  return [];
-});
-const currentTotal = computed(() => ({ day: dayTotal.value, pending: pendingTotal.value, delivering: deliveringTotal.value, done: doneTotal.value, history: historyTotal.value })[active.value]);
-const currentCount = computed(() => active.value === 'day' ? dayTasks.value.length : currentList.value.length);
+const currentList = computed(() => active.value === "day" ? [] : groups.value[active.value].items);
+const currentTotal = computed(() => currentGroup.value.total ?? 0);
+const currentCount = computed(() => currentGroup.value.items.length);
 /** 空态文案（分段差异化，对齐白天空态主/副行结构） */
 const emptyText = computed(() => {
   if (active.value === "day")
@@ -152,9 +214,13 @@ const emptyText = computed(() => {
 const accepting = ref<string | null>(null);
 async function accept(o: NightOrder) {
   if (accepting.value) return;
+  const owner = scope;
+  if (!owner || !isCurrent(generation)) return;
   accepting.value = o.id;
+  forgetOrderGroups(owner);
   try {
     await api.nightAccept(o.id);
+    if (!visible || scope !== owner || !isCurrent(generation)) return;
     uni.showToast({ title: "已接单", icon: "success" });
     await load();
   } finally {
@@ -162,42 +228,64 @@ async function accept(o: NightOrder) {
   }
 }
 
-/* ---------- 已完成段上拉分页 ---------- */
+/* ---------- 当前分组上拉分页 ---------- */
 onReachBottom(async () => {
-  if (loading.value || loadingMore.value || currentCount.value >= currentTotal.value) return;
+  const run = generation, key = active.value;
+  if (!isCurrent(run) || loading.value || loadingMore.value || currentCount.value >= currentTotal.value) return;
+  if (key === "day" ? dayLoaded !== run : !fresh.has(key)) return;
   loadingMore.value = true;
-  const section = active.value;
+  const next = currentGroup.value.page + 1;
   try {
-    const next = pages.value[section] + 1;
-    if (section === 'day') {
-      const more = await api.tasksPage('unfinished', next, 20);
-      const seen = new Set(dayTasks.value.map(o => o.id));
-      dayTasks.value.push(...more.items.filter(o => !seen.has(o.id))); dayTotal.value = more.total;
+    if (key === "day") {
+      const more = await api.tasksPage("unfinished", next, orderPageSize);
+      if (!isCurrent(run)) return;
+      appendPage(groups.value.day, more, next);
     } else {
-      const status = { pending: 'pending-accept', delivering: 'delivering', done: 'completed', history: 'all' }[section];
-      const more = await api.nightOrders(status, next, 20);
-      const list = { pending: pendingOrders, delivering: deliveringOrders, done: doneOrders, history: historyOrders }[section];
-      const seen = new Set(list.value.map(o => o.id)); list.value.push(...more.items.filter(o => !seen.has(o.id)));
-      const total = { pending: pendingTotal, delivering: deliveringTotal, done: doneTotal, history: historyTotal }[section]; total.value = more.total;
+      const more = await api.nightOrders(nightOrderStatuses[key], next, orderPageSize);
+      if (!isCurrent(run)) return;
+      appendPage(groups.value[key], more, next);
     }
-    pages.value[section] = next;
   } catch {
     /* request 层已 toast，下次触底重试 */
   } finally {
-    loadingMore.value = false;
+    if (run === generation) loadingMore.value = false;
   }
 });
+function appendPage<T extends { id: string }>(
+  group: { items: T[]; total: number | null; page: number }, result: { items: T[]; total: number }, page: number,
+) {
+  const seen = new Set(group.items.map(item => item.id));
+  group.items.push(...result.items.filter(item => !seen.has(item.id)));
+  group.total = result.total;
+  group.page = page;
+}
 onPullDownRefresh(async () => {
-  await load();
-  uni.stopPullDownRefresh();
+  try { await load(); } finally { uni.stopPullDownRefresh(); }
 });
 
-/* ---------- 新单轮询联动（沿用 night:new-orders 广播静默重拉） ---------- */
-const onNewOrders = () => {
-  if (!loading.value && !guest.value) void load();
-};
-onMounted(() => uni.$on("night:new-orders", onNewOrders));
-onUnmounted(() => uni.$off("night:new-orders", onNewOrders));
+function onNewOrders() {
+  if (visible && !guest.value) void load();
+}
+function onContext(ctx: BizContext) {
+  if (scope && scope !== businessScopeKey(ctx)) {
+    resetScope();
+    invalidated = true;
+    accessError.value = true;
+  }
+  if (invalidated && visible && canViewNightHistory(ctx)) void load();
+}
+onMounted(() => {
+  uni.$on("night:new-orders", onNewOrders);
+  uni.$on("business:context", onContext);
+});
+onUnmounted(() => {
+  if (visible) rememberPage();
+  visible = false;
+  scope = "";
+  generation++;
+  uni.$off("night:new-orders", onNewOrders);
+  uni.$off("business:context", onContext);
+});
 
 const openNightOrder = (id: string) =>
   uni.navigateTo({ url: `/pages/night/order-detail?id=${id}` });
@@ -247,9 +335,20 @@ function countdown(o: NightOrder): string {
 }
 
 onShow(() => {
+  visible = true;
   nightTabGuard();
   startTick();
   load();
+});
+function rememberPage() {
+  if (canRemember && !accepting.value && isCurrent(generation) && currentGroup.value.page)
+    rememberOrderGroups(scope, groups.value, active.value);
+}
+onHide(() => {
+  visible = false;
+  stopTick();
+  rememberPage();
+  if (!canRemember) resetScope();
 });
 onUnmounted(stopTick);
 </script>
@@ -284,30 +383,21 @@ onUnmounted(stopTick);
           }"
           role="button"
           @tap="switchSection(s.key)"
-          >{{ s.label }} {{ s.count }}</view
+          >{{ s.label }} {{ s.count ?? "—" }}</view
         ></view
       ></scroll-view
     >
 
-    <view v-if="error" class="empty card" role="button" @tap="load"
+    <view v-if="accessError || currentGroup.failed" class="empty card" role="button" @tap="load"
       ><view class="empty__mark"></view><text>加载失败</text
       ><text class="empty__sub">点击重试</text></view
-    >
-    <view v-else-if="loading" class="tasks-skeleton"
-      ><view v-for="n in 4" :key="n" class="tasks-skeleton__block" /></view
     >
     <view v-else-if="guest" class="empty card" role="button" @tap="load"
       ><view class="empty__mark"></view><text>员工专用 · 夜宵订单</text
       ><text class="empty__sub">楼长登录后可处理夜宵订单，点击登录</text></view
     >
-    <!-- 白天未完段加载失败提示（段内数据静默失败，留刷新口） -->
-    <view
-      v-else-if="active === 'day' && dayFailed && !dayTasks.length"
-      class="empty card"
-      role="button"
-      @tap="load"
-      ><view class="empty__mark"></view><text>白天未完单加载失败</text
-      ><text class="empty__sub">点击重试</text></view
+    <view v-else-if="loading" class="tasks-skeleton"
+      ><view v-for="n in 4" :key="n" class="tasks-skeleton__block" /></view
     >
     <view v-else-if="active === 'day' ? !dayTasks.length : !currentList.length" class="empty card"
       ><view class="empty__mark"></view><text>{{ emptyText.main }}</text

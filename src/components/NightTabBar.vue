@@ -8,7 +8,7 @@ import { switchNightTab, type NightSection } from "../utils/nightMode";
  * 切换复用白天自绘先例：普通页面 reLaunch，「我的」switchTab。
  * 图标沿用项目 CSS 绘制语言（无 SVG/emoji，全机型稳定）。
  */
-defineProps<{
+const props = defineProps<{
   /** 当前选中 tab */
   active: NightSection;
   /** 订单 tab 角标数（待接单数；0/缺省不渲染） */
@@ -21,7 +21,9 @@ const tabs: Array<{ key: NightSection; label: string }> = [
   { key: "income", label: "收入" },
   { key: "profile", label: "我的" },
 ];
-const onTap = (key: NightSection) => switchNightTab(key);
+function onTap(key: NightSection) {
+  if (key !== props.active) switchNightTab(key);
+}
 </script>
 
 <template>

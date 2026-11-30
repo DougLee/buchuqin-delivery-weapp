@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { ensureNightCampus } from "../../utils/nightMode";
 import { computed, onUnmounted, ref } from "vue";
 import { onHide, onPullDownRefresh, onShow } from "@dcloudio/uni-app";
 import { api } from "../../api";
 import { useSessionStore, isBindRequired } from "../../stores/session";
 import { fenToYuan } from "../../utils/money";
 import { nightStoreStatusText } from "../../utils/night";
-import { nightTabGuard, switchNightTab } from "../../utils/nightMode";
+import { canManageNightStore, currentBizContext, ensureNightCampus, nightTabGuard, switchNightTab } from "../../utils/nightMode";
+import { businessScopeKey } from "../../utils/workspaceScope";
 import NightTabBar from "../../components/NightTabBar.vue";
 import WorkspaceSwitch from "../../components/WorkspaceSwitch.vue";
 /* 自定义导航（navigationStyle: custom）：内容避开状态栏+胶囊区 */
@@ -19,7 +19,6 @@ nativeNavH = 44;
 import type {
   NightDashboard,
   NightOrder,
-  NightProduct,
   StaffProfile,
 } from "../../types";
 
@@ -32,10 +31,11 @@ import type {
 const session = useSessionStore();
 const workspaceSwitchVisible = ref(false);
 const dash = ref<NightDashboard>();
-const products = ref<NightProduct[]>([]);
+const inventoryCounts = ref<{ kinds: number; soldOut: number }>();
 const profile = ref<StaffProfile>();
 /** 最新待接单预览（nightOrders 第一页第一条；无单不渲染预览区） */
 const preview = ref<NightOrder>();
+const previewLoading = ref(false);
 const loading = ref(false);
 const error = ref(false);
 const guest = ref(false);
@@ -63,59 +63,91 @@ const quota = computed(() => {
   const d = dash.value;
   return d ? Math.max(0, d.deposit - d.stockValue) : 0;
 });
-/** 商品种数 / 售罄种数（库存行摘要用） */
-const productCount = computed(() => products.value.length);
-const soldOutCount = computed(
-  () => products.value.filter((p) => p.stock <= 0).length,
-);
-
+let version = 0;
+let scope = "";
+let awaitingContext = false;
+function clearDashboard() {
+  dash.value = undefined;
+  profile.value = undefined;
+  inventoryCounts.value = undefined;
+  preview.value = undefined;
+  previewLoading.value = false;
+}
+function scopeChanged() {
+  const ctx = currentBizContext();
+  const next = businessScopeKey(ctx);
+  if (next && (scope === next || (!scope && !awaitingContext))) return;
+  ++version;
+  scope = "";
+  clearDashboard();
+  awaitingContext = !next;
+  if (pageVisible.value && canManageNightStore(ctx)) void load();
+}
 async function load() {
-  if (loading.value) return;
+  const request = ++version;
   guest.value = false;
   error.value = false;
-  loading.value = true;
+  const cached = currentBizContext();
+  if (!cached?.campusId || !cached.nightStoreId || scope !== businessScopeKey(cached)) {
+    scope = "";
+    clearDashboard();
+  }
+  loading.value = !dash.value;
   try {
     await session.ensure();
-    if (!(await ensureNightCampus())) return;
-    // 问候名字（失败不影响工作台，无名问候）
-    profile.value = await api.profile(session.role).catch(() => undefined);
-    dash.value = await api.nightDashboard();
-    // 库存摘要（种数/售罄）：失败静默，行内数值显示 "--"
-    products.value = await api
-      .nightProducts()
-      .catch(() => [] as NightProduct[]);
-    // 最新待接单预览（取 1 条；失败静默不渲染预览区，不打断工作台）
-    const p = await api
-      .nightOrders("pending-accept", 1, 1)
-      .catch(() => null);
-    preview.value = p?.items[0];
+    const allowed = await ensureNightCampus("tab");
+    if (request !== version) return;
+    if (!allowed) {
+      scope = "";
+      clearDashboard();
+      awaitingContext = !currentBizContext();
+      error.value = true;
+      return;
+    }
+    scope = businessScopeKey(currentBizContext());
+    awaitingContext = false;
+    const active = () => request === version && !!scope && scope === businessScopeKey(currentBizContext());
+    // 经营概览先展示。问候、商品种数和订单预览各自更新。
+    const dashboard = api.nightDashboard();
+    void api.profile(session.role).then(p => { if (active()) profile.value = p; }).catch(() => {});
+    void api.nightProducts().then(items => {
+      if (active()) inventoryCounts.value = { kinds: items.length, soldOut: items.filter(p => p.stock <= 0).length };
+    }).catch(() => {});
+    previewLoading.value = true;
+    void api.nightOrders("pending-accept", 1, 1)
+      .then(p => { if (active()) preview.value = p.items[0]; })
+      .catch(() => { if (active()) preview.value = undefined; })
+      .finally(() => { if (active()) previewLoading.value = false; });
+    const d = await dashboard;
+    if (active()) dash.value = d;
   } catch (e) {
+    if (request !== version) return;
     if (isBindRequired(e)) guest.value = true;
     else error.value = true;
   } finally {
-    loading.value = false;
+    if (request === version) loading.value = false;
   }
 }
 
 /* ---------- 营业操作（沿用 M2 已有逻辑：互斥/押金/可售商品校验在后端） ---------- */
 async function act(kind: "open" | "pause" | "resume" | "close") {
-  if (acting.value || !dash.value) return;
+  const owner = scope;
+  if (acting.value || !dash.value || !owner || owner !== businessScopeKey(currentBizContext())) return;
   acting.value = true;
   try {
-  if (kind === "close") {
-    const okToGo = await confirmClose();
-    if (!okToGo) return;
-  }
+    if (kind === "close" && !(await confirmClose())) return;
+    // 确认框打开期间可能发生门店交接。
+    if (owner !== businessScopeKey(currentBizContext())) return;
     if (kind === "open") await api.nightOpen();
     else if (kind === "pause") await api.nightPause();
     else if (kind === "resume") await api.nightResume();
     else await api.nightClose();
-    uni.showToast({ title: "操作成功", icon: "success" });
+    if (owner === businessScopeKey(currentBizContext())) uni.showToast({ title: "操作成功", icon: "success" });
   } catch {
     // request层显示服务端原因，刷新后仍可操作。
   } finally {
     // 成功/失败都重拉纠偏（开店被拒时 request 层已 toast 具体原因）
-    await load();
+    if (owner === businessScopeKey(currentBizContext())) await load();
     acting.value = false;
   }
 }
@@ -145,15 +177,18 @@ async function confirmClose(): Promise<boolean> {
 /* ---------- 预览卡接单（与订单页 accept 同口径：接完整页重拉纠偏） ---------- */
 async function acceptPreview() {
   const o = preview.value;
-  if (accepting.value || !o) return;
+  const owner = scope;
+  if (accepting.value || !o || !owner || owner !== businessScopeKey(currentBizContext())) return;
   accepting.value = true;
   try {
     await api.nightAccept(o.id);
+    if (owner !== businessScopeKey(currentBizContext())) return;
+    if (preview.value?.id === o.id) preview.value = undefined;
     uni.showToast({ title: "已接单", icon: "success" });
   } catch {
     // 订单可能已经变化，请求层提示后重拉真实待办。
   } finally {
-    await load();
+    if (owner === businessScopeKey(currentBizContext())) await load();
     accepting.value = false;
   }
 }
@@ -193,6 +228,8 @@ onShow(() => {
   pageVisible.value = true;
   nightTabGuard();
   startTick();
+  uni.$off('business:context', scopeChanged);
+  uni.$on('business:context', scopeChanged);
   load();
   uni.$off('night:new-orders', refreshVisible);
   uni.$on('night:new-orders', refreshVisible);
@@ -203,7 +240,12 @@ onHide(() => {
   stopTick();
   uni.$off('night:new-orders', refreshVisible);
 });
-onUnmounted(() => { stopTick(); uni.$off('night:new-orders', refreshVisible); });
+onUnmounted(() => {
+  ++version;
+  stopTick();
+  uni.$off('night:new-orders', refreshVisible);
+  uni.$off('business:context', scopeChanged);
+});
 /** 下拉刷新（对齐白天工作台交互流） */
 onPullDownRefresh(async () => {
   await load();
@@ -364,7 +406,7 @@ onPullDownRefresh(async () => {
       </view>
       <!-- 待接单空态（对齐白天空态引导）：去订单 tab 看看 -->
       <view
-        v-else
+        v-else-if="!previewLoading"
         class="empty card"
         role="button"
         @tap="switchNightTab('orders')"
@@ -383,9 +425,9 @@ onPullDownRefresh(async () => {
       <view class="nkcard" role="button" @tap="go('/pages/night/products')">
         <text class="nkcard__k">库存货值</text>
         <text class="nkcard__v"
-          >{{ products.length ? `¥${fenToYuan(dash.stockValue)}` : "--" }} ·
-          <text class="emb">{{ products.length ? `${productCount} 种商品` : "--" }}</text
-          >{{ soldOutCount ? `（${soldOutCount} 种售罄）` : "" }}</text
+          >¥{{ fenToYuan(dash.stockValue) }} ·
+          <text class="emb">{{ inventoryCounts ? `${inventoryCounts.kinds} 种商品` : "--" }}</text
+          >{{ inventoryCounts?.soldOut ? `（${inventoryCounts.soldOut} 种售罄）` : "" }}</text
         >
       </view>
 

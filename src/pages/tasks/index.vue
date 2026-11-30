@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import {
+  onHide,
   onPullDownRefresh,
   onReachBottom,
   onShow,
@@ -13,7 +14,8 @@ import { fenToYuan } from "../../utils/money";
 import { quickAction } from "../../utils/task-actions";
 import { isManagerRole, type Task } from "../../types";
 /* V4 夜宵模式守卫：night 模式 reLaunch 夜宵订单页（接口异常兜底 day 不影响本页） */
-import { dayTabGuard } from "../../utils/nightMode";
+import { currentBizContext, dayTabGuard } from "../../utils/nightMode";
+import { businessScopeKey } from "../../utils/workspaceScope";
 const session = useSessionStore(),
   items = ref<Task[]>([]),
   // 默认选中抢单池（道哥 2026-09-08）：骑手最关心待抢单；楼长无池回退全部
@@ -34,7 +36,7 @@ const session = useSessionStore(),
   loadingMore = ref(false);
 // 抢单池仅骑手角色可见（IK8W5U，后端对楼长返回 403）
 // IKEAGE：实习楼长同楼长（非骑手）视角
-const isRider = computed(() => !isManagerRole(session.role));
+const isRider = computed(() => !isManagerRole(currentBizContext()?.staffRole ?? session.role));
 /** 骑手 tab（IKAFP5 保持不变）：待处理/待接单/进行中沿用骑手派生状态 */
 const riderTabs: Array<[string, string]> = [
   ["all", "全部"],
@@ -59,16 +61,13 @@ const tabs = computed<Array<[string, string]>>(() =>
 /* ---------- IKRMQF（道哥 2026-10-30）：楼栋筛选（仅骑手显示） ---------- */
 const buildingId = ref("");
 const buildings = ref<Array<{ id: string; name: string }>>([]);
-async function loadBuildings() {
-  // 先等登录就绪：onShow 时 token 可能未取到，裸调会 401 且被静默吞掉，
-  // 停留本页不再触发 onShow 就永远看不到筛选条（道哥 2026-10-30 实测）
+async function loadBuildings(scope: string) {
+  if (!isRider.value || buildings.value.length) return;
   try {
-    await session.ensure();
-    // 登录就绪后再判角色（onShow 时 isRider 尚未就绪）；已拉到跳过防重复
-    if (!isRider.value || buildings.value.length) return;
-    buildings.value = await api.taskBuildings();
+    const result = await api.taskBuildings();
+    if (scope === businessScopeKey(currentBizContext())) buildings.value = result;
   } catch {
-    buildings.value = []; // 楼栋列表失败不打断看板，筛选条隐藏
+    // 楼栋筛选失败不打断任务列表，回访时重试。
   }
 }
 const bfOpen = ref(false);
@@ -81,85 +80,174 @@ function pickBuilding(id: string) {
   buildingId.value = id;
   void load(active.value);
 }
-/** 首屏加载（IK9AWX/Y）：pool 走抢单池接口，其余走分页接口取第一页 */
-async function load(s = active.value) {
+// 切回同一范围保留首屏；每次重新查询都会作废旧筛选和旧分页的在途回包。
+let scope = "";
+let requestId = 0;
+let visit = 0;
+let visible = false;
+let refreshing = false;
+let loadedBuilding: string | undefined;
+const hasList = ref(false);
+
+function clearList() {
+  requestId++;
+  items.value = [];
+  total.value = 0;
+  page.value = 1;
+  hasList.value = false;
+  refreshing = false;
+  loading.value = false;
+  loadingMore.value = false;
+}
+function bindScope(next: string) {
+  if (scope === next) return;
+  scope = next;
+  clearList();
+  buildings.value = [];
+  buildingId.value = "";
+  bfOpen.value = false;
+  grabbing.value = null;
+  acting.value = null;
+  active.value = isRider.value ? "pool" : "all";
+}
+function currentRequest(id: number) {
+  return id === requestId && !!scope && scope === businessScopeKey(currentBizContext());
+}
+async function load(status = active.value) {
+  if (!scope || scope !== businessScopeKey(currentBizContext())) return;
+  if (status === "pool" && !isRider.value) status = "all";
+  if (status !== active.value || loadedBuilding !== buildingId.value) clearList();
+  const id = ++requestId;
+  active.value = status;
+  refreshing = true;
+  loadingMore.value = false;
+  loading.value = !hasList.value;
   error.value = false;
-  loading.value = true;
-  // 角色切换后停留在抢单池时回退到全部（楼长无抢单池）
-  if (s === "pool" && !isRider.value) s = "all";
+  try {
+    if (status === "pool") {
+      const result = await api.availableTasks(buildingId.value);
+      if (!currentRequest(id)) return;
+      items.value = result;
+      total.value = result.length;
+    } else {
+      const result = await api.tasksPage(status, 1, 20, buildingId.value);
+      if (!currentRequest(id)) return;
+      items.value = result.items;
+      total.value = result.total;
+    }
+    page.value = 1;
+    loadedBuilding = buildingId.value;
+    hasList.value = true;
+  } catch (e) {
+    if (currentRequest(id)) {
+      if (!isRetryable(e)) clearList(); // 业务拒绝时收起先前可以操作的任务卡。
+      error.value = true;
+    }
+  } finally {
+    if (id === requestId) {
+      loading.value = false;
+      refreshing = false;
+    }
+  }
+}
+onReachBottom(async () => {
+  if (active.value === "pool" || refreshing || error.value || loadingMore.value ||
+      !hasList.value || items.value.length >= total.value) return;
+  const id = requestId;
+  if (!currentRequest(id)) return;
+  loadingMore.value = true;
+  try {
+    const result = await api.tasksPage(active.value, page.value + 1, 20, buildingId.value);
+    if (!currentRequest(id)) return;
+    items.value = [...items.value, ...result.items];
+    total.value = result.total;
+    page.value++;
+  } catch {
+    // 未成功追加时保留原页码，下次触底重试。
+  } finally {
+    if (id === requestId) loadingMore.value = false;
+  }
+});
+async function enter() {
+  const currentVisit = ++visit;
+  const cached = currentBizContext();
+  bindScope(businessScopeKey(cached));
+  // 与尚未返回归属标识的旧 API 兼容，回访必须重取当前楼栋的任务。
+  if (cached?.buildingId === undefined || !cached.campusId || cached.dayDuty === false) clearList();
+  error.value = false;
+  guest.value = false;
+  loading.value = !hasList.value;
   try {
     await session.ensure();
-    active.value = s;
-    page.value = 1;
-    if (s === "pool") {
-      items.value = await api.availableTasks(buildingId.value);
-      total.value = items.value.length;
-    } else {
-      const res = await api.tasksPage(s, 1, 20, buildingId.value);
-      items.value = res.items;
-      total.value = res.total;
+    if (currentVisit !== visit) return;
+    const mode = await dayTabGuard("orders");
+    if (currentVisit !== visit || mode !== "day") return;
+    bindScope(businessScopeKey(currentBizContext()));
+    if (!scope) {
+      error.value = true;
+      loading.value = false;
+      return;
     }
+    void loadBuildings(scope);
+    await load();
   } catch (e) {
-    // IKC4IN：游客进引导态；ADR-0005(IKA00R)：网络/服务故障进整页错误态
-    if (isBindRequired(e)) guest.value = true;
-    else if (isRetryable(e)) error.value = true;
-  } finally {
+    if (currentVisit !== visit) return;
+    guest.value = isBindRequired(e);
+    error.value = !guest.value && isRetryable(e);
     loading.value = false;
   }
 }
-/** 上拉加载下一页（IK9AWX）：抢单池接口不分页，触底不追加 */
-onReachBottom(async () => {
-  if (
-    active.value === "pool" ||
-    error.value ||
-    loading.value ||
-    loadingMore.value
-  )
+function onScopeChange() {
+  const next = businessScopeKey(currentBizContext());
+  if (scope === next) return;
+  const reload = !!scope || error.value || guest.value;
+  bindScope(next);
+  if (!reload) {
+    // 首次核验的调用方还在等待结果，保持骨架直到任务加载完成。
+    loading.value = visible;
     return;
-  if (items.value.length >= total.value) return;
-  loadingMore.value = true;
-  try {
-    page.value += 1;
-    const res = await api.tasksPage(active.value, page.value, 20, buildingId.value);
-    items.value = [...items.value, ...res.items];
-    total.value = res.total;
-  } catch {
-    page.value -= 1; // 失败回退页码，下次触底重试（toast 由 request 层统一）
-  } finally {
-    loadingMore.value = false;
   }
-});
-/** 下拉刷新（IK9AWY） */
-/* IKDQP9 后续：轮询器发现新单 → 静默重拉当前 tab，卡片状态不滞后
-   （防「到达楼下」点了才报状态已变化） */
-const onNewOrders = () => {
-  if (!loading.value && !guest.value && !error.value)
-    load(active.value).catch(() => {});
-};
+  visit++;
+  if (visible && next) void enter();
+  else { loading.value = false; error.value = visible; }
+}
+function onNewOrders() {
+  if (visible && !refreshing && !loading.value && !guest.value && !error.value) void load();
+}
+uni.$on("business:context", onScopeChange);
 uni.$on("ikdnvw:new-orders", onNewOrders);
-onUnload(() => uni.$off("ikdnvw:new-orders", onNewOrders));
+onShow(() => { visible = true; return enter(); });
+onHide(() => { visible = false; visit++; });
+onUnload(() => {
+  visible = false;
+  visit++;
+  requestId++;
+  uni.$off("business:context", onScopeChange);
+  uni.$off("ikdnvw:new-orders", onNewOrders);
+});
 onPullDownRefresh(async () => {
-  await load();
-  uni.stopPullDownRefresh();
+  try { await enter(); } finally { uni.stopPullDownRefresh(); }
 });
 /** 抢单（IK8W5U）：成功跳详情；被抢走时提示并刷新列表 */
 async function grab(task: Task) {
-  if (grabbing.value) return;
+  const owner = scope;
+  if (grabbing.value || !owner || owner !== businessScopeKey(currentBizContext())) return;
   grabbing.value = task.id;
   try {
     const t = await api.grab(task.id);
+    if (owner !== businessScopeKey(currentBizContext())) return;
     uni.showToast({ title: "抢单成功", icon: "success" });
     uni.navigateTo({ url: `/pages/task/detail?id=${t.id}` });
   } catch (e) {
     // IK9AWV 错误分流：只有「已被抢」类冲突才提示被抢并刷新；
     // 网络/服务异常由 request 层 toast 真实原因，不再误报「被抢」
     const msg = e instanceof Error ? e.message : "";
-    if (/抢|已被|接单|冲突|conflict/i.test(msg)) {
+    if (owner === businessScopeKey(currentBizContext()) && /抢|已被|接单|冲突|conflict/i.test(msg)) {
       uni.showToast({ title: "手慢了，任务已被抢", icon: "none" });
       load("pool").catch(() => {});
     }
   } finally {
-    grabbing.value = null;
+    if (owner === scope) grabbing.value = null;
   }
 }
 /** 列表行快捷操作（IKBW0H）：标准下一步一键完成；需拍照/弹窗的（交接/送达）
@@ -167,7 +255,8 @@ async function grab(task: Task) {
 const qaOf = (task: Task) => quickAction(task);
 async function runAction(task: Task) {
   const qa = quickAction(task);
-  if (!qa || acting.value) return;
+  const owner = scope;
+  if (!qa || acting.value || !owner || owner !== businessScopeKey(currentBizContext())) return;
   if (qa.kind === "detail") {
     uni.navigateTo({ url: `/pages/task/detail?id=${task.id}` });
     return;
@@ -175,24 +264,15 @@ async function runAction(task: Task) {
   acting.value = task.id;
   try {
     await api.action(session.role, task.id, qa.key, {});
+    if (owner !== businessScopeKey(currentBizContext())) return;
     uni.showToast({ title: "操作成功", icon: "success" });
   } finally {
-    acting.value = null;
-    // 成功/失败都静默重拉当前 tab 纠偏；失败提示由 request 层统一 toast
-    load(active.value).catch(() => {});
+    if (owner === businessScopeKey(currentBizContext())) {
+      acting.value = null;
+      if (visible) void load();
+    }
   }
 }
-onShow(async () => {
-  // V4 夜宵模式守卫（骨架门）：night → reLaunch 夜宵订单页（本页只出骨架防闪屏）
-  loading.value = true;
-  const mode = await dayTabGuard("orders");
-  if (mode !== "day") return;
-  loading.value = false;
-  // IKRMQF 时序（道哥 2026-10-30）：无条件调——onShow 时 session.role 常未
-  // 就绪，外层判 isRider 会永久跳过且登录完成后无人重触发
-  void loadBuildings();
-  load();
-});
 /** 访客登录入口（IKC4IN）：用户自主点击后进登录页 */
 const goLogin = () => uni.navigateTo({ url: "/pages/login/index" });
 </script>
@@ -260,7 +340,8 @@ const goLogin = () => uni.navigateTo({ url: "/pages/login/index" });
         ></view
       ></scroll-view
     >
-    <view v-if="error" class="empty card" role="button" @tap="load"
+    <view v-if="error && hasList" role="button" class="muted" @tap="enter()">刷新失败，点击重试</view>
+    <view v-if="error && !hasList" class="empty card" role="button" @tap="enter()"
       ><view class="empty__mark"></view><text>加载失败</text
       ><text class="empty__sub">点击重试</text></view
     >

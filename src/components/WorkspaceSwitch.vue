@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { onShow } from "@dcloudio/uni-app";
 import {
   canSwitchWorkspace,
+  currentBizContext,
   fetchBizContext,
   switchWorkspace,
   type BizContext,
@@ -37,7 +38,7 @@ function update(ctx: BizContext) {
   context.value = ctx;
 }
 async function refresh() {
-  context.value = undefined;
+  context.value = currentBizContext();
   const token = uni.getStorageSync("staffToken");
   const ctx = await fetchBizContext();
   if (token === uni.getStorageSync("staffToken")) context.value = ctx;

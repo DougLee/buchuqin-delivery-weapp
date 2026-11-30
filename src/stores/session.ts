@@ -41,30 +41,59 @@ export const useSessionStore = defineStore("staff-session", () => {
   const role = ref<StaffRole>(
     (uni.getStorageSync("staffRole") as StaffRole) || "building-manager",
   );
-  function applyLogin(r: { token: string; user: { role: StaffRole } }) {
+  type Login = Awaited<ReturnType<typeof api.wechatStaffLogin>>;
+  let loginInFlight: { token: string; result: Promise<Login> } | undefined;
+  let lastLogin: { token: string; staffId: string } | undefined;
+  let attempt = 0;
+  function applyLogin(r: Login) {
+    lastLogin = { token: r.token, staffId: r.user.id };
     uni.setStorageSync("staffToken", r.token);
     uni.setStorageSync("staffTokenRole", r.user.role);
     role.value = r.user.role;
     uni.setStorageSync("staffRole", r.user.role);
   }
   /** 微信正式通道：微信直登；openid 未绑定时抛 StaffBindRequiredError 由登录页承接 */
-  async function loginByWechat() {
-    const code = await wxLoginCode();
-    try {
-      applyLogin(await api.wechatStaffLogin(code));
-      clearGuestFlag();
-    } catch (e) {
-      if (isBindRequired(e)) {
-        uni.setStorageSync(GUEST_FLAG, "1");
-        throw new StaffBindRequiredError();
+  function loginByWechat(): Promise<Login> {
+    const token = uni.getStorageSync("staffToken") as string;
+    if (loginInFlight?.token === token) return loginInFlight.result;
+    const version = ++attempt;
+    const validAttempt = () => version === attempt && token === uni.getStorageSync("staffToken");
+    const result = (async () => {
+      try {
+        const code = await wxLoginCode();
+        const r = await api.wechatStaffLogin(code);
+        if (!validAttempt()) throw new Error("登录会话已变更");
+        applyLogin(r);
+        clearGuestFlag();
+        return r;
+      } catch (e) {
+        if (validAttempt() && isBindRequired(e)) {
+          uni.setStorageSync(GUEST_FLAG, "1");
+          throw new StaffBindRequiredError();
+        }
+        throw e;
       }
-      throw e;
-    }
+    })().finally(() => {
+      if (loginInFlight?.result === result) loginInFlight = undefined;
+    });
+    loginInFlight = { token, result };
+    return result;
+  }
+  async function renew(expired: string, verifiedId?: string) {
+    if (uni.getStorageSync("staffToken") !== expired) throw new Error("登录会话已变更");
+    const staffId = verifiedId ?? (lastLogin?.token === expired ? lastLogin.staffId : undefined);
+    const r = await loginByWechat();
+    if (r.token !== uni.getStorageSync("staffToken")) throw new Error("登录会话已变更");
+    return { token: r.token, sameStaff: !!staffId && staffId === r.user.id };
   }
   /** 首次绑定：工号+姓名换绑 openid，绑定即登录 */
   async function bindByWechat(staffNo: string, name: string) {
+    const version = ++attempt;
+    const token = uni.getStorageSync("staffToken");
     const code = await wxLoginCode();
-    applyLogin(await api.staffBind(code, staffNo, name));
+    const r = await api.staffBind(code, staffNo, name);
+    if (attempt !== version || token !== uni.getStorageSync("staffToken")) throw new Error("登录会话已变更");
+    applyLogin(r);
     clearGuestFlag();
   }
   /**
@@ -89,6 +118,7 @@ export const useSessionStore = defineStore("staff-session", () => {
   }
   return {
     role,
+    renew,
     loginByWechat,
     bindByWechat,
     ensure,

@@ -3,17 +3,56 @@ import { onHide, onLaunch, onShow } from "@dcloudio/uni-app";
 import { useSessionStore } from "./stores/session";
 import { startPolling, stopPolling } from "./utils/newOrderPoller";
 import { silentTopUp } from "./utils/notifyQuota";
-onLaunch(() => void useSessionStore().ensure());
+import { type BizContext, useBusinessContextStore } from "./stores/businessContext";
+import { currentBizContext, onBusinessContextChange, recheckDeniedContext, refreshBizContext, syncWorkspaceMode } from "./utils/nightMode";
+import { isManagerRole } from "./types";
+
+let foreground = true;
+type ContextChange = { ctx: BizContext; previous?: BizContext; denied?: boolean };
+let hiddenChange: ContextChange | undefined;
+onLaunch(() => {
+  uni.$on("business:reconciled", (change: ContextChange) => {
+    if (foreground) onBusinessContextChange(change.ctx, change.previous, change.denied);
+    else hiddenChange = { ...change, previous: hiddenChange?.previous ?? change.previous };
+  });
+  uni.$on("staff:session-reset", () => {
+    hiddenChange = undefined;
+    useBusinessContextStore().clear();
+  });
+  uni.$on("staff:session-renewed", ({ from, to, sameStaff, previous }) => {
+    const store = useBusinessContextStore();
+    store.renew(from, to, sameStaff);
+    void store.refresh().then(ctx => {
+      if (!ctx || uni.getStorageSync("staffToken") !== to) return;
+      if (sameStaff) {
+        if (previous) onBusinessContextChange(ctx, previous);
+        syncWorkspaceMode(ctx);
+      }
+      else uni.reLaunch({ url: "/pages/index/index" });
+    }).catch(() => {});
+  });
+  uni.$on("staff:access-denied", recheckDeniedContext);
+  void useSessionStore().ensure();
+});
 /* IKDNVW 新单轮询（方案A）：前台期间 30s 轮询待接量，任务 tab 角标+震动；
    后台停表省流量，回前台恢复（startPolling 幂等） */
 /* IKDQP9 订阅消息静默攒额度：放 App.onShow（进前台必经、tab 切换不重复触发），
    quota<5 攒 3 条否则攒 1 条；「总是保持+允许」用户无感累积，其余用户
    无手势调用直接 fail 自然终止，不打扰 */
 onShow(() => {
+  foreground = true;
+  if (hiddenChange) {
+    onBusinessContextChange(hiddenChange.ctx, hiddenChange.previous, hiddenChange.denied);
+    hiddenChange = undefined;
+  }
   startPolling();
+  // 楼长由新单轮询首拍刷新；骑手恢复前台也重新确认职责，以便收到后台的新指派。
+  if (currentBizContext() && !isManagerRole(useSessionStore().role)) {
+    void refreshBizContext().then(ctx => { if (ctx) syncWorkspaceMode(ctx); }).catch(() => {});
+  }
   void silentTopUp();
 });
-onHide(() => stopPolling());
+onHide(() => { foreground = false; stopPolling(); });
 </script>
 <style lang="scss">
 @import "./styles/theme.scss";

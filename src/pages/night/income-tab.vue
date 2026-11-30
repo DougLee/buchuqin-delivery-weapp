@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { nightHistoryContext } from "../../utils/nightMode";
-import { computed, ref } from "vue";
-import { onPullDownRefresh, onShow } from "@dcloudio/uni-app";
+import { canViewNightHistory, currentBizContext, nightHistoryContext, nightTabGuard } from "../../utils/nightMode";
+import { businessScopeKey } from "../../utils/workspaceScope";
+import { computed, onUnmounted, ref } from "vue";
+import { onHide, onPullDownRefresh, onShow } from "@dcloudio/uni-app";
 import { api } from "../../api";
 import { useSessionStore, isBindRequired } from "../../stores/session";
 import { fenToYuan } from "../../utils/money";
 import { formatShort } from "../../utils/datetime";
-import { nightTabGuard } from "../../utils/nightMode";
 import NightTabBar from "../../components/NightTabBar.vue";
 import type { NightIncome } from "../../types";
 
@@ -30,6 +30,26 @@ const month = ref("");
 const statusFilter = ref("all");
 const moreLoading = ref(false);
 let generation = 0;
+let scope = "";
+let visible = false;
+let awaitingContext = false;
+function clearIncome() {
+  scope = "";
+  income.value = undefined;
+  campusEnabled.value = false;
+  moreLoading.value = false;
+  month.value = "";
+  statusFilter.value = "all";
+}
+function scopeChanged() {
+  const ctx = currentBizContext();
+  const next = businessScopeKey(ctx);
+  if (next && (scope === next || (!scope && !awaitingContext))) return;
+  ++generation;
+  clearIncome();
+  awaitingContext = !next;
+  if (visible && canViewNightHistory(ctx)) void load();
+}
 const nowMonth = () => new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 7);
 const isCurrent = computed(() => !month.value || month.value === (income.value?.businessDate?.slice(0, 7) || nowMonth()));
 /** 大金额：待结算口径（pending 桶两列合计） */
@@ -67,10 +87,21 @@ async function load(append = false) {
   guest.value = false; error.value = false;
   try {
     await session.ensure();
-    const ctx = await nightHistoryContext(); if (!ctx) return;
+    const ctx = await nightHistoryContext("tab");
+    if (current !== generation) return;
+    if (!ctx) {
+      clearIncome();
+      awaitingContext = !currentBizContext();
+      error.value = true;
+      return;
+    }
+    const selectedScope = businessScopeKey(ctx);
+    if (scope && scope !== selectedScope) { clearIncome(); append = false; }
+    scope = selectedScope;
+    awaitingContext = false;
     campusEnabled.value = ctx.nightEnabled === true;
     const result = await api.nightIncome(month.value || undefined, statusFilter.value, append ? (income.value?.page ?? 0) + 1 : 1);
-    if (current !== generation) return;
+    if (current !== generation || scope !== businessScopeKey(currentBizContext())) return;
     if (append && income.value) result.items = [...income.value.items, ...result.items.filter(item => !income.value!.items.some(old => old.id === item.id))];
     income.value = result;
     month.value = result.month;
@@ -124,9 +155,16 @@ function amountLine(r: RecordRow): string {
 }
 
 onShow(() => {
+  visible = true;
+  const ctx = currentBizContext();
+  if (scope && (scope !== businessScopeKey(ctx) || !ctx?.campusId || !ctx.nightStoreId)) clearIncome();
+  uni.$off("business:context", scopeChanged);
+  uni.$on("business:context", scopeChanged);
   nightTabGuard();
   load();
 });
+onHide(() => { visible = false; });
+onUnmounted(() => { ++generation; uni.$off("business:context", scopeChanged); });
 </script>
 
 <template>
