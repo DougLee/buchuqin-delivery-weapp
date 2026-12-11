@@ -43,6 +43,9 @@ const pageVisible = ref(true);
 /** 营业动作/预览卡接单防重 */
 const acting = ref(false);
 const accepting = ref(false);
+const thresholdDraft = ref<string | null>(null);
+const savingThreshold = ref(false);
+let thresholdRevision = 0;
 
 const statusText = computed(() =>
   dash.value ? nightStoreStatusText(dash.value.store.status) : "",
@@ -68,6 +71,7 @@ let scope = "";
 let awaitingContext = false;
 function clearDashboard() {
   dash.value = undefined;
+  thresholdDraft.value = null;
   profile.value = undefined;
   inventoryCounts.value = undefined;
   preview.value = undefined;
@@ -108,6 +112,7 @@ async function load() {
     awaitingContext = false;
     const active = () => request === version && !!scope && scope === businessScopeKey(currentBizContext());
     // 经营概览先展示。问候、商品种数和订单预览各自更新。
+    const readThresholdRevision = thresholdRevision;
     const dashboard = api.nightDashboard();
     void api.profile(session.role).then(p => { if (active()) profile.value = p; }).catch(() => {});
     void api.nightProducts().then(items => {
@@ -119,13 +124,48 @@ async function load() {
       .catch(() => { if (active()) preview.value = undefined; })
       .finally(() => { if (active()) previewLoading.value = false; });
     const d = await dashboard;
-    if (active()) dash.value = d;
+    if (active()) {
+      if (thresholdRevision !== readThresholdRevision && dash.value?.store.id === d.store.id)
+        d.store.nightDeliveryThreshold = dash.value.store.nightDeliveryThreshold;
+      dash.value = d;
+    }
   } catch (e) {
     if (request !== version) return;
     if (isBindRequired(e)) guest.value = true;
     else error.value = true;
   } finally {
     if (request === version) loading.value = false;
+  }
+}
+
+async function saveThreshold() {
+  const store = dash.value?.store;
+  const owner = scope;
+  if (savingThreshold.value || !store?.id || thresholdDraft.value === null ||
+      !owner || owner !== businessScopeKey(currentBizContext())) return;
+  const raw = String(thresholdDraft.value).trim();
+  if (!/^\d+(?:\.\d{1,2})?$/.test(raw)) {
+    uni.showToast({ title: "请输入非负金额，最多两位小数", icon: "none" });
+    return;
+  }
+  const [yuan, cents = ""] = raw.split(".");
+  const fen = Number(yuan) * 100 + Number(cents.padEnd(2, "0"));
+  if (fen > 2_147_483_647) {
+    uni.showToast({ title: "起送价金额过大", icon: "none" });
+    return;
+  }
+  savingThreshold.value = true;
+  try {
+    const result = await api.nightSetDeliveryThreshold(store.id, fen);
+    if (owner !== businessScopeKey(currentBizContext()) || dash.value?.store.id !== store.id) return;
+    ++thresholdRevision;
+    dash.value.store.nightDeliveryThreshold = result.nightDeliveryThreshold;
+    thresholdDraft.value = null;
+    uni.showToast({ title: "起送价已保存", icon: "success" });
+  } catch {
+    // request 层提示失败原因，保留输入供重试。
+  } finally {
+    savingThreshold.value = false;
   }
 }
 
@@ -330,6 +370,25 @@ onPullDownRefresh(async () => {
         >店铺已被平台停业，请联系运营</text
       >
       <button v-if="dash.store.status !== 'suspended'" class="opening-entry" @tap="go('/pages/night/opening')">临时营业申请 / 进度</button>
+      </view>
+
+      <view v-if="dash.store.id && dash.store.nightDeliveryThreshold != null" class="threshold">
+        <view class="threshold__row">
+          <text class="threshold__label">本店起送价</text>
+          <template v-if="thresholdDraft === null">
+            <text>{{ dash.store.nightDeliveryThreshold ? '¥' + fenToYuan(dash.store.nightDeliveryThreshold) : '不限金额' }}</text>
+            <button class="threshold__button" @tap="thresholdDraft = fenToYuan(dash.store.nightDeliveryThreshold)">修改</button>
+          </template>
+          <template v-else>
+            <input v-model="thresholdDraft" type="digit" aria-label="本店起送价，单位元" class="threshold__input" :disabled="savingThreshold" @confirm="saveThreshold" />
+            <text>元</text>
+          </template>
+        </view>
+        <view v-if="thresholdDraft !== null" class="threshold__row">
+          <text class="threshold__hint">0 元表示不限起送金额</text>
+          <button class="threshold__button" :disabled="savingThreshold" @tap="thresholdDraft = null">取消</button>
+          <button class="threshold__button" :disabled="savingThreshold" @tap="saveThreshold">{{ savingThreshold ? '保存中' : '保存' }}</button>
+        </view>
       </view>
 
       <!-- 商品净销售额与确认收入使用全量账本；预计收入不计入确认收入。 -->
@@ -783,6 +842,18 @@ onPullDownRefresh(async () => {
 }
 /* ---------- 营业开关（hero 下方主操作位，白天胶囊大按钮同构） ---------- */
 .operating-actions { display: flex; gap: 12rpx; }
+.threshold {
+  margin-top: 16rpx;
+  padding: 8rpx 24rpx;
+  border: 1px solid $nb-home-outline;
+  border-radius: 24rpx;
+  background: $nb-surface;
+}
+.threshold__row { display: flex; align-items: center; gap: 16rpx; min-height: 76rpx; font-size: 26rpx; }
+.threshold__label { flex: 1; font-weight: 700; }
+.threshold__hint { flex: 1; font-size: 23rpx; color: $nb-text-sub; }
+.threshold__input { width: 200rpx; padding: 8rpx 16rpx; text-align: right; border-radius: 12rpx; background: $nb-bg; }
+.threshold__button { margin: 0; padding: 0 16rpx; background: transparent; color: $nb-gold; font-size: 25rpx; }
 .operating-actions .night-cta { flex: 1; min-width: 0; }
 .night-cta {
   min-height: 88rpx;

@@ -3,11 +3,12 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
+import { computed, nextTick, ref, shallowRef, watch } from "vue";
 
 const page = readFileSync(new URL("../src/pages/night/stock.vue", import.meta.url), "utf8");
 const source = page.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1];
 const code = ts.transpileModule(
-  source + "\nexport { load, pool, setQty, qtyOf, quantityInputs, onQtyInput, submit };",
+  source + "\nexport { load, pool, category, keyword, filteredPool, visiblePool, pickedCount, orderValue, rowLimit, setQty, qtyOf, quantityInputs, onQtyInput, submit };",
   { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } },
 ).outputText;
 
@@ -27,19 +28,16 @@ function fixture() {
   const submissions = [];
   const api = {
     nightStockPool: async () => state.loadPool ? state.loadPool() : state.pool,
-    nightDashboard: async () => ({ usableQuota: state.quota }),
+    nightStockQuota: async () => ({ usableQuota: state.quota }),
     nightStockOrder: async (items, requestId) => {
       submissions.push({ items: JSON.parse(JSON.stringify(items)), requestId });
       if (state.failure) throw state.failure;
     },
   };
+  let reachBottom;
   const imports = {
-    vue: {
-      ref: value => ({ value }),
-      computed: fn => ({ get value() { return fn(); } }),
-      nextTick: fn => Promise.resolve().then(fn),
-    },
-    "@dcloudio/uni-app": { onShow() {} },
+    vue: { computed, nextTick, ref, shallowRef, watch },
+    "@dcloudio/uni-app": { onShow() {}, onReachBottom: fn => { reachBottom = fn; } },
     "../../api": { api },
     "../../api/request": { ApiError },
     "../../utils/nightMode": { ensureNightCampus: async () => true },
@@ -53,8 +51,35 @@ function fixture() {
     require: name => imports[name],
     uni: { showToast() {}, showModal: opts => opts.success({ confirm: true }) },
   });
-  return { page: exports, stock, state, submissions };
+  return { page: exports, stock, state, submissions, reachBottom: () => reachBottom() };
 }
+
+test("滚动追加商品，搜索覆盖未渲染商品，隐藏的选择仍占用共享库存和额度", async () => {
+  const f = fixture();
+  f.state.pool = Array.from({ length: 85 }, (_, i) => ({
+    ...f.stock(String(i), 8, "shared"), name: `商品${i}`, barcode: `BC${i}`,
+    categoryName: i % 2 ? "饮品" : "零食",
+  }));
+  await f.page.load();
+  const firstBatch = f.page.visiblePool.value.length;
+  assert.ok(firstBatch > 0 && firstBatch < f.state.pool.length);
+  f.page.setQty(f.page.visiblePool.value[0], 3);
+  f.reachBottom();
+  assert.ok(f.page.visiblePool.value.length > firstBatch);
+  f.page.keyword.value = "bc83";
+  await nextTick();
+  const match = f.page.visiblePool.value[0];
+  assert.equal(match.catalogProductId, "83");
+  assert.equal(f.page.rowLimit(match), 5);
+  f.page.setQty(match, 6);
+  f.page.keyword.value = "";
+  f.page.category.value = "零食";
+  await nextTick();
+  assert.equal(f.page.filteredPool.value.length, 43);
+  assert.equal(f.page.visiblePool.value.length, firstBatch);
+  assert.equal(f.page.pickedCount.value, 8);
+  assert.equal(f.page.orderValue.value, 4000);
+});
 
 test("仓库可用 4 件时步进和输入最多选择 4 件", async () => {
   const f = fixture();

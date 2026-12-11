@@ -96,6 +96,7 @@
     {
       "path": "pages/night/stock",
       "style": {
+        "onReachBottomDistance": 320,
         "navigationBarTitleText": "备货进货",
         "navigationBarBackgroundColor": "#10271d",
         "navigationBarTextStyle": "white",

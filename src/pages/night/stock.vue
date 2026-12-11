@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { ensureNightCampus } from "../../utils/nightMode";
-import { computed, nextTick, ref } from "vue";
-import { onShow } from "@dcloudio/uni-app";
+import { computed, nextTick, ref, shallowRef, watch } from "vue";
+import { onReachBottom, onShow } from "@dcloudio/uni-app";
 import { api } from "../../api";
 import { ApiError } from "../../api/request";
 import { useSessionStore, isBindRequired } from "../../stores/session";
 import { fenToYuan } from "../../utils/money";
 import { isDepositGapError } from "../../utils/night";
-import type { NightDashboard, NightPoolItem } from "../../types";
+import type { NightStockQuota, NightPoolItem } from "../../types";
 
 /**
  * 备货进货页（IKSW1F）：夜主档商品池勾选数量 → POST stock/orders。
@@ -16,7 +16,7 @@ import type { NightDashboard, NightPoolItem } from "../../types";
  * 差额提示，前端弹窗引导补缴押金。
  */
 const session = useSessionStore();
-const pool = ref<NightPoolItem[]>([]);
+const pool = shallowRef<NightPoolItem[]>([]);
 const keyword = ref("");
 const category = ref("");
 const categories = computed(() => [
@@ -24,13 +24,22 @@ const categories = computed(() => [
 ]);
 const filteredPool = computed(() => {
   const q = keyword.value.trim().toLowerCase();
+  if (!q && !category.value) return pool.value;
   return pool.value.filter(
     (p) =>
       (!category.value || p.categoryName === category.value) &&
       (!q || `${p.name} ${p.barcode ?? ""}`.toLowerCase().includes(q)),
   );
 });
-const dash = ref<NightDashboard>();
+// 搜索始终覆盖整个商品池，仅将当前浏览到的批次交给视图层。
+const batchSize = 20;
+const renderCount = ref(batchSize);
+const visiblePool = computed(() => filteredPool.value.slice(0, renderCount.value));
+watch([category, keyword], () => { renderCount.value = batchSize; });
+onReachBottom(() => {
+  if (renderCount.value < filteredPool.value.length) renderCount.value += batchSize;
+});
+const dash = ref<NightStockQuota>();
 const loading = ref(false);
 const error = ref(false);
 const guest = ref(false);
@@ -46,17 +55,23 @@ let loadGeneration = 0;
 const deposit = computed(() => dash.value?.deposit ?? 0);
 const currentStockValue = computed(() => dash.value?.stockValue ?? 0);
 const usableQuota = computed(() => dash.value?.usableQuota ?? 0);
-/** 本次备货货值（勾选 × 夜宵售价） */
-const orderValue = computed(() =>
-  pool.value.reduce(
-    (s, p) => s + (quantities.value[p.catalogProductId] ?? 0) * p.price,
-    0,
-  ),
-);
-/** 勾选件数 */
-const pickedCount = computed(() =>
-  Object.values(quantities.value).reduce((s, n) => s + n, 0),
-);
+const productsById = computed(() => new Map(pool.value.map(p => [p.catalogProductId, p])));
+const selectionTotals = computed(() => {
+  let amount = 0;
+  let count = 0;
+  const byWarehouse = new Map<string, number>();
+  for (const [id, qty] of Object.entries(quantities.value)) {
+    count += qty;
+    const item = productsById.value.get(id);
+    if (!item) continue;
+    amount += qty * item.price;
+    const key = warehouseKey(item);
+    byWarehouse.set(key, (byWarehouse.get(key) ?? 0) + qty);
+  }
+  return { amount, count, byWarehouse };
+});
+const orderValue = computed(() => selectionTotals.value.amount);
+const pickedCount = computed(() => selectionTotals.value.count);
 const overQuota = computed(() => orderValue.value > usableQuota.value);
 /** 超出押金的差额（整单被拒时说明的金额） */
 const overGap = computed(() =>
@@ -69,21 +84,12 @@ function warehouseKey(item: NightPoolItem) {
   return item.warehouseProductId ?? item.catalogProductId;
 }
 
-const pickedByWarehouse = computed(() => {
-  const picked = new Map<string, number>();
-  for (const item of pool.value) {
-    const key = warehouseKey(item);
-    picked.set(key, (picked.get(key) ?? 0) + (quantities.value[item.catalogProductId] ?? 0));
-  }
-  return picked;
-});
-
 function qtyLimit(item: NightPoolItem, pickedElsewhere: number) {
   return item.canStock ? Math.max(0, Math.min(999, item.warehouseAvailable - pickedElsewhere)) : 0;
 }
 
 function rowLimit(item: NightPoolItem) {
-  const pickedElsewhere = (pickedByWarehouse.value.get(warehouseKey(item)) ?? 0) - qtyOf(item.catalogProductId);
+  const pickedElsewhere = (selectionTotals.value.byWarehouse.get(warehouseKey(item)) ?? 0) - qtyOf(item.catalogProductId);
   return qtyLimit(item, pickedElsewhere);
 }
 
@@ -96,7 +102,7 @@ async function load() {
     if (!(await ensureNightCampus())) return;
     const [p, d] = await Promise.all([
       api.nightStockPool(),
-      api.nightDashboard(),
+      api.nightStockQuota(),
     ]);
     if (generation !== loadGeneration) return;
     pool.value = p;
@@ -305,7 +311,7 @@ async function submit() {
         ></text
       >
       <view
-        v-for="p in filteredPool"
+        v-for="p in visiblePool"
         :key="p.catalogProductId"
         class="row card"
       >
@@ -313,6 +319,7 @@ async function submit() {
           v-if="p.image"
           class="row__img"
           :src="p.image"
+          lazy-load
           mode="aspectFill"
         ></image>
         <view v-else class="row__img row__img--ph"

@@ -16,7 +16,7 @@ function deferred() {
   const promise = new Promise(yes => { resolve = yes; });
   return { promise, resolve };
 }
-function fixture(name, legacy = false) {
+function fixture(name, legacy = false, saveThreshold) {
   const full = { staffId: "manager", staffRole: "building-manager", hasNightStore: true,
     nightEnabled: true, canManageNightStore: true, dayDuty: false, campusName: "校区" };
   if (!legacy) Object.assign(full, { campusId: "campus", buildingId: "A", nightStoreId: "store-A" });
@@ -42,6 +42,7 @@ function fixture(name, legacy = false) {
     "@dcloudio/uni-app": { onShow: fn => { hooks.show = fn; }, onHide: fn => { hooks.hide = fn; },
       onPullDownRefresh: fn => { hooks.pull = fn; } },
     "../../api": { api: { nightDashboard: request, nightIncome: request, nightProducts: () => products.promise,
+      nightSetDeliveryThreshold: saveThreshold,
       profile: async () => ({}), nightOrders: async () => ({ items: [] }), nightOpen: async () => { openCalls++; } } },
     "../../stores/session": { useSessionStore: () => ({ ensure: async () => {} }), isBindRequired: () => false },
     "../../utils/workspaceScope": scope,
@@ -50,7 +51,7 @@ function fixture(name, legacy = false) {
       canViewNightHistory: c => !!c?.hasNightStore },
   };
   const source = read("pages/night/" + name + ".vue").match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1];
-  const fields = name === "home" ? "dash as data, loading, act, inventoryCounts" : "income as data, loading";
+  const fields = name === "home" ? "dash as data, loading, act, inventoryCounts, thresholdDraft, savingThreshold, saveThreshold" : "income as data, loading";
   const page = {};
   vm.runInNewContext(compile(source + "\nexport { " + fields + " };"), {
     exports: page, require: id => deps[id] || {}, uni, setInterval: () => 1, clearInterval() {},
@@ -119,4 +120,34 @@ test("夜宵首页概览不等商品明细，慢返回的库存统计可独立�
   await flush();
   assert.equal(f.page.inventoryCounts.value.kinds, 2);
   assert.equal(f.page.inventoryCounts.value.soldOut, 1);
+});
+
+test("楼长可重试保存起送价，支持精确到分与零元，不提交非法金额", async () => {
+  const writes = [];
+  const f = fixture("home", false, async (storeId, nightDeliveryThreshold) => {
+    writes.push([storeId, nightDeliveryThreshold]);
+    if (writes.length === 1) throw new Error("连接失败");
+    return { nightDeliveryThreshold };
+  });
+  f.hooks.show();
+  await flush();
+  f.requests[0].resolve({ store: { id: "store-A", nightDeliveryThreshold: 800 } });
+  await flush();
+  for (const input of ["", "-1", "1.001", "21474836.48"]) {
+    f.page.thresholdDraft.value = input;
+    await f.page.saveThreshold();
+  }
+  assert.equal(writes.length, 0);
+  f.page.thresholdDraft.value = "10.01";
+  await f.page.saveThreshold();
+  assert.equal(f.page.data.value.store.nightDeliveryThreshold, 800);
+  assert.equal(f.page.thresholdDraft.value, "10.01");
+  assert.equal(f.page.savingThreshold.value, false);
+  await f.page.saveThreshold();
+  assert.equal(f.page.data.value.store.nightDeliveryThreshold, 1001);
+  assert.equal(f.page.thresholdDraft.value, null);
+  f.page.thresholdDraft.value = "0";
+  await f.page.saveThreshold();
+  assert.deepEqual(writes, [["store-A", 1001], ["store-A", 1001], ["store-A", 0]]);
+  assert.equal(f.page.data.value.store.nightDeliveryThreshold, 0);
 });

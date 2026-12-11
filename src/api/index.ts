@@ -16,6 +16,7 @@ import type {
   NightOrder,
   NightOrderEarning,
   NightPoolItem,
+  NightStockQuota,
   NightProduct,
   NightStockOrder,
   NightInventoryReport,
@@ -207,6 +208,12 @@ export const api = {
   /** 夜宵工作台：场次/营业态/押金/待接单/今日销售/库存货值/佣金两列 */
   nightDashboard: () =>
     request<NightDashboard>("/night-rider/night/dashboard"),
+  nightStockQuota: () =>
+    request<NightStockQuota>("/night-rider/night/dashboard?view=stock-quota"),
+  nightSetDeliveryThreshold: (storeId: string, nightDeliveryThreshold: number) =>
+    request<{ nightDeliveryThreshold: number }>(`/night-rider/night/store/${encodeURIComponent(storeId)}/delivery-threshold`, {
+      method: "PUT", data: { nightDeliveryThreshold },
+    }),
   /** 押金档位预览：当前余额 + 下一档差额 + 后续三档 */
   nightDepositTiers: () =>
     request<NightDepositTiers>("/night-rider/night/deposit/tiers"),

@@ -49,6 +49,7 @@
     "type-check": "vue-tsc --noEmit",
     "test:workspace-switch": "node --test scripts/test-workspace-switch.mjs",
     "test:weapp-brands": "node --test scripts/test-weapp-brands.mjs",
+    "test:invariants": "node --test scripts/test-prose-invariants.mjs",
     "dev:mp-weixin:daxiong": "node scripts/weapp.mjs dev daxiong",
     "build:mp-weixin:daxiong": "node scripts/weapp.mjs build daxiong"
   },

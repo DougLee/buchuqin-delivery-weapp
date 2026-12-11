@@ -313,6 +313,7 @@ export interface NightDashboard {
     status: string;
     buildingName: string;
     commissionRate: number;
+    nightDeliveryThreshold?: number;
   };
   campus: {
     nightEnabled: boolean;
@@ -332,6 +333,8 @@ export interface NightDashboard {
   commission: NightMoneyBucket;
   deliveryFee: NightMoneyBucket;
 }
+
+export type NightStockQuota = Pick<NightDashboard, "deposit" | "stockValue" | "reservedValue" | "usableQuota">;
 
 /** 本店商品行（GET products）：资料只读（价格/资料引夜主档，楼长不能改） */
 export interface NightProduct {
