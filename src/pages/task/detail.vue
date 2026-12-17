@@ -254,14 +254,21 @@ async function handoverProofPhoto(): Promise<string> {
     safeHideLoading(); // 自己的 loading 自己收（复用路径根本没 show，靠 act 代收曾是事故源）
   }
 }
-/** 取真实 gcj02 定位，尽力而为（IKA580：送达不再强制定位，失败不阻断） */
+/** 取真实 gcj02 定位，尽力而为（IKA580：送达不再强制定位，室内 1.5s 超时即降级不阻断） */
 function locateQuiet(): Promise<{ latitude: number; longitude: number } | null> {
   return new Promise((resolve) => {
+    let settled = false;
+    const finish = (v: { latitude: number; longitude: number } | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(v);
+    };
+    const timer = setTimeout(() => finish(null), 1500);
     uni.getLocation({
       type: "gcj02",
-      isHighAccuracy: true,
-      success: (res) => resolve({ latitude: res.latitude, longitude: res.longitude }),
-      fail: () => resolve(null),
+      success: (res) => finish({ latitude: res.latitude, longitude: res.longitude }),
+      fail: () => finish(null),
     });
   });
 }

@@ -81,9 +81,10 @@ const week = computed(() => {
 const weekLine = computed(() => (isCurrent.value ? '本月' : '所选月份') + '近7日 · 佣金 ¥' + fenToYuan(week.value.days.reduce((n,d) => n+d.commission,0)) + ' + 配送费 ¥' + fenToYuan(week.value.days.reduce((n,d) => n+d.deliveryFee,0)));
 
 async function load(append = false) {
-  if (append && (loading.value || moreLoading.value || !income.value)) return;
+  let isAppend = append === true;
+  if (isAppend && (loading.value || moreLoading.value || !income.value)) return;
   const current = ++generation;
-  if (append) moreLoading.value = true; else loading.value = true;
+  if (isAppend) moreLoading.value = true; else loading.value = true;
   guest.value = false; error.value = false;
   try {
     await session.ensure();
@@ -96,19 +97,19 @@ async function load(append = false) {
       return;
     }
     const selectedScope = businessScopeKey(ctx);
-    if (scope && scope !== selectedScope) { clearIncome(); append = false; }
+    if (scope && scope !== selectedScope) { clearIncome(); isAppend = false; }
     scope = selectedScope;
     awaitingContext = false;
     campusEnabled.value = ctx.nightEnabled === true;
-    const result = await api.nightIncome(month.value || undefined, statusFilter.value, append ? (income.value?.page ?? 0) + 1 : 1);
+    const result = await api.nightIncome(month.value || undefined, statusFilter.value, isAppend ? (income.value?.page ?? 0) + 1 : 1);
     if (current !== generation || scope !== businessScopeKey(currentBizContext())) return;
-    if (append && income.value) result.items = [...income.value.items, ...result.items.filter(item => !income.value!.items.some(old => old.id === item.id))];
+    if (isAppend && income.value) result.items = [...income.value.items, ...result.items.filter(item => !income.value!.items.some(old => old.id === item.id))];
     income.value = result;
     month.value = result.month;
   } catch (e) {
     if (current !== generation) return;
     if (isBindRequired(e)) guest.value = true;
-    else if (!append) error.value = true;
+    else if (!isAppend) error.value = true;
   } finally { if (current === generation) { loading.value = false; moreLoading.value = false; } }
 }
 onPullDownRefresh(async () => { await load(); uni.stopPullDownRefresh(); });
@@ -181,7 +182,7 @@ onUnmounted(() => { ++generation; uni.$off("business:context", scopeChanged); })
     /><view v-for="n in 3" :key="n" class="income-skeleton__record" />
   </view>
   <view v-else-if="guest" class="page income-page">
-    <view class="retry card" role="button" @tap="load">
+    <view class="retry card" role="button" @tap="load()">
       <text class="retry__title">员工专用 · 夜宵收入</text>
       <text class="retry__sub">楼长登录后可查看夜宵收入，点击登录</text>
     </view>

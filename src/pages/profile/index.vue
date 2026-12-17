@@ -2,7 +2,7 @@
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { onHide, onShow } from "@dcloudio/uni-app";
 import { api } from "../../api";
-import { isRetryable } from "../../api/request";
+import { clearStaffToken, isRetryable } from "../../api/request";
 import { useSessionStore, isBindRequired } from "../../stores/session";
 import {
   fetchQuota,
@@ -359,7 +359,7 @@ async function logout() {
         /* request 层已 toast */
       }
       clearWorkspaceSelection();
-      uni.removeStorageSync("staffToken");
+      clearStaffToken();
       uni.reLaunch({ url: "/pages/index/index" });
     },
   });
@@ -431,12 +431,12 @@ async function logout() {
           ><text class="gmv-nums__unit">本月订单</text></view
         ><view class="gmv-nums__item"
           ><text class="gmv-nums__num gmv-nums__num--gmv">¥{{
-            performance ? ((performance.monthGmv ?? 0) / 100).toFixed(2) : "—"
+            performance ? fenToYuan(performance.monthGmv ?? 0) : "—"
           }}</text
           ><text class="gmv-nums__unit">本月销售额</text></view
         ><view class="gmv-nums__item"
           ><text class="gmv-nums__num">¥{{
-            performance ? ((performance.todayGmv ?? 0) / 100).toFixed(2) : "—"
+            performance ? fenToYuan(performance.todayGmv ?? 0) : "—"
           }}</text
           ><text class="gmv-nums__unit">今日销售额</text></view
         ></view

@@ -5,7 +5,7 @@ import {
   emptyOrderGroups, forgetOrderGroups, nightOrderSections, nightOrderStatuses, orderPageSize,
   rememberOrderGroups, takeOrderGroups, type NightOrderSection, type OrderSection,
 } from "../../utils/nightOrderGroups";
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { onHide, onPullDownRefresh, onReachBottom, onShow } from "@dcloudio/uni-app";
 import { api } from "../../api";
 import { useSessionStore, isBindRequired } from "../../stores/session";
@@ -311,9 +311,15 @@ function taskItemsLine(t: Task): string {
   return rest > 0 ? `${lines} 等 ${t.items.length} 件` : lines;
 }
 
-/* ---------- 接单倒计时（沿用 M2）：待接单卡 timeoutAt 剩余时间 ---------- */
+/* ---------- 接单倒计时（沿用 M2）：仅当前列表存在待接单且带 timeoutAt 时启用计时 ---------- */
 const nowTick = ref(Date.now());
+const pageVisible = ref(false);
 let tickTimer: ReturnType<typeof setInterval> | undefined;
+const hasActiveCountdown = computed(() =>
+  currentList.value.some(
+    (o) => o.status === "pending-accept" && Boolean(o.timeoutAt),
+  ),
+);
 function startTick() {
   nowTick.value = Date.now();
   if (!tickTimer)
@@ -323,21 +329,36 @@ function stopTick() {
   if (tickTimer) clearInterval(tickTimer);
   tickTimer = undefined;
 }
-/** 待接单剩余时间：返回 MM:SS（超时返回「已超时」；无 timeoutAt 返回空） */
-function countdown(o: NightOrder): string {
-  if (o.status !== "pending-accept" || !o.timeoutAt) return "";
-  const rest = new Date(o.timeoutAt).getTime() - nowTick.value;
-  if (Number.isNaN(rest)) return "";
-  if (rest <= 0) return "已超时";
-  const m = Math.floor(rest / 60000);
-  const s = Math.floor((rest % 60000) / 1000);
-  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+function syncTick() {
+  if (pageVisible.value && hasActiveCountdown.value) startTick();
+  else stopTick();
 }
+watch([pageVisible, hasActiveCountdown], syncTick);
+/** 按订单 id 统一计算一次倒计时：返回 MM:SS（超时返回「已超时」；无 timeoutAt 不入表） */
+const countdownById = computed<Record<string, string>>(() => {
+  if (!hasActiveCountdown.value) return {};
+  const now = nowTick.value;
+  const map: Record<string, string> = {};
+  for (const o of currentList.value) {
+    if (o.status !== "pending-accept" || !o.timeoutAt) continue;
+    const rest = new Date(o.timeoutAt).getTime() - now;
+    if (Number.isNaN(rest)) continue;
+    if (rest <= 0) {
+      map[o.id] = "已超时";
+    } else {
+      const m = Math.floor(rest / 60000);
+      const s = Math.floor((rest % 60000) / 1000);
+      map[o.id] = `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+    }
+  }
+  return map;
+});
 
 onShow(() => {
   visible = true;
+  pageVisible.value = true;
   nightTabGuard();
-  startTick();
+  syncTick();
   load();
 });
 function rememberPage() {
@@ -346,11 +367,15 @@ function rememberPage() {
 }
 onHide(() => {
   visible = false;
+  pageVisible.value = false;
   stopTick();
   rememberPage();
   if (!canRemember) resetScope();
 });
-onUnmounted(stopTick);
+onUnmounted(() => {
+  pageVisible.value = false;
+  stopTick();
+});
 </script>
 
 <template>
@@ -511,11 +536,11 @@ onUnmounted(stopTick);
                无操作态显 link-chip（对齐白天「查看任务」节奏） -->
           <view class="footer"
             ><text
-              v-if="countdown(o)"
+              v-if="countdownById[o.id]"
               class="cd"
-              :class="{ 'cd--timeout': countdown(o) === '已超时' }"
+              :class="{ 'cd--timeout': countdownById[o.id] === '已超时' }"
               >{{
-                countdown(o) === "已超时" ? "接单已超时" : `剩余 ${countdown(o)}`
+                countdownById[o.id] === "已超时" ? "接单已超时" : `剩余 ${countdownById[o.id]}`
               }}</text
             ><button
               v-if="o.status === 'pending-accept'"

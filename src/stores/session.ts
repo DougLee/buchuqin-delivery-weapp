@@ -1,6 +1,7 @@
 import { defineStore } from "pinia";
 import { ref } from "vue";
 import { api } from "../api";
+import { getStaffToken, setStaffToken } from "../api/request";
 import type { StaffRole } from "../types";
 /** 微信登录失败但可通过工号绑定自救（后端 404：openid 未绑定 Staff） */
 export class StaffBindRequiredError extends Error {
@@ -47,17 +48,17 @@ export const useSessionStore = defineStore("staff-session", () => {
   let attempt = 0;
   function applyLogin(r: Login) {
     lastLogin = { token: r.token, staffId: r.user.id };
-    uni.setStorageSync("staffToken", r.token);
+    setStaffToken(r.token);
     uni.setStorageSync("staffTokenRole", r.user.role);
     role.value = r.user.role;
     uni.setStorageSync("staffRole", r.user.role);
   }
   /** 微信正式通道：微信直登；openid 未绑定时抛 StaffBindRequiredError 由登录页承接 */
   function loginByWechat(): Promise<Login> {
-    const token = uni.getStorageSync("staffToken") as string;
+    const token = getStaffToken();
     if (loginInFlight?.token === token) return loginInFlight.result;
     const version = ++attempt;
-    const validAttempt = () => version === attempt && token === uni.getStorageSync("staffToken");
+    const validAttempt = () => version === attempt && token === getStaffToken();
     const result = (async () => {
       try {
         const code = await wxLoginCode();
@@ -80,19 +81,19 @@ export const useSessionStore = defineStore("staff-session", () => {
     return result;
   }
   async function renew(expired: string, verifiedId?: string) {
-    if (uni.getStorageSync("staffToken") !== expired) throw new Error("登录会话已变更");
+    if (getStaffToken() !== expired) throw new Error("登录会话已变更");
     const staffId = verifiedId ?? (lastLogin?.token === expired ? lastLogin.staffId : undefined);
     const r = await loginByWechat();
-    if (r.token !== uni.getStorageSync("staffToken")) throw new Error("登录会话已变更");
+    if (r.token !== getStaffToken()) throw new Error("登录会话已变更");
     return { token: r.token, sameStaff: !!staffId && staffId === r.user.id };
   }
   /** 首次绑定：工号+姓名换绑 openid，绑定即登录 */
   async function bindByWechat(staffNo: string, name: string) {
     const version = ++attempt;
-    const token = uni.getStorageSync("staffToken");
+    const token = getStaffToken();
     const code = await wxLoginCode();
     const r = await api.staffBind(code, staffNo, name);
-    if (attempt !== version || token !== uni.getStorageSync("staffToken")) throw new Error("登录会话已变更");
+    if (attempt !== version || token !== getStaffToken()) throw new Error("登录会话已变更");
     applyLogin(r);
     clearGuestFlag();
   }
@@ -103,7 +104,7 @@ export const useSessionStore = defineStore("staff-session", () => {
    * 失败仅抛错，由各页面展示各自的访客态；游客标记存在时不再重复请求。
    */
   async function ensure() {
-    const token = uni.getStorageSync("staffToken");
+    const token = getStaffToken();
     if (token) {
       role.value = (uni.getStorageSync("staffTokenRole") as StaffRole) || role.value;
       return;

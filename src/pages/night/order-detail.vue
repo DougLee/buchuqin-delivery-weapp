@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { onUnmounted, ref } from "vue";
+import { computed, onUnmounted, ref, watch } from "vue";
 import ProofImagePicker from '../../components/ProofImagePicker.vue';
-import { onLoad, onShow } from "@dcloudio/uni-app";
+import { onHide, onLoad, onShow } from "@dcloudio/uni-app";
 import { nightHistoryContext } from "../../utils/nightMode";
 import { api } from "../../api";
 import { useSessionStore, isBindRequired } from "../../stores/session";
@@ -32,7 +32,11 @@ const uploading = ref(false);
 
 /* ---------- 接单倒计时（IKSZF5）：待接单时 hero 显示剩余时间 ---------- */
 const nowTick = ref(Date.now());
+const pageVisible = ref(false);
 let tickTimer: ReturnType<typeof setInterval> | undefined;
+const needsTick = computed(
+  () => order.value?.status === "pending-accept" && Boolean(order.value.timeoutAt),
+);
 function startTick() {
   nowTick.value = Date.now();
   if (!tickTimer)
@@ -42,9 +46,20 @@ function stopTick() {
   if (tickTimer) clearInterval(tickTimer);
   tickTimer = undefined;
 }
-onShow(startTick);
-onUnmounted(stopTick);
-const countdown = () => {
+function syncTick() {
+  if (pageVisible.value && needsTick.value) startTick();
+  else stopTick();
+}
+watch([pageVisible, needsTick], syncTick);
+onHide(() => {
+  pageVisible.value = false;
+  stopTick();
+});
+onUnmounted(() => {
+  pageVisible.value = false;
+  stopTick();
+});
+const countdown = computed(() => {
   const o = order.value;
   if (!o || o.status !== "pending-accept" || !o.timeoutAt) return "";
   const rest = new Date(o.timeoutAt).getTime() - nowTick.value;
@@ -53,19 +68,23 @@ const countdown = () => {
   const m = Math.floor(rest / 60000);
   const s = Math.floor((rest % 60000) / 1000);
   return `接单剩余 ${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
-};
+});
 
 async function load() {
   if (!orderId.value) { error.value = true; loading.value = false; return; }
   guest.value = false;
   error.value = false;
-  loading.value = true;
+  loading.value = !order.value;
   try {
     await session.ensure();
     if (!await nightHistoryContext()) return;
-    order.value = await api.nightOrder(orderId.value);
-    // 佣金明细拉失败不拦详情（未支付单无流水时后端也照算试算口径）
-    earning.value = await api.nightOrderEarning(orderId.value).catch(() => undefined);
+    const [orderData, earningData] = await Promise.all([
+      api.nightOrder(orderId.value),
+      // 佣金明细拉失败不拦详情（未支付单无流水时后端也照算试算口径）
+      api.nightOrderEarning(orderId.value).catch(() => undefined),
+    ]);
+    order.value = orderData;
+    earning.value = earningData;
   } catch (e) {
     if (isBindRequired(e)) guest.value = true;
     else error.value = true;
@@ -77,7 +96,11 @@ onLoad((q) => {
   const id = (q as { id?: string } | undefined)?.id ?? "";
   orderId.value = id;
 });
-onShow(load);
+onShow(() => {
+  pageVisible.value = true;
+  syncTick();
+  void load();
+});
 
 async function act(kind: "accept" | "deliver") {
   if (acting.value || !order.value) return;
@@ -148,8 +171,8 @@ function rateText(rate: number | null | undefined): string {
         >
         <text class="hero__no">单号 {{ order.orderNo }}</text>
         <text class="hero__time">下单 {{ formatShort(order.createdAt) }}</text>
-        <text v-if="countdown()" class="hero__countdown">{{
-          countdown()
+        <text v-if="countdown" class="hero__countdown">{{
+          countdown
         }}</text>
         <text v-if="order.cancelReason" class="hero__cancel"
           >{{ order.statusText }}：{{ order.cancelReason }}</text

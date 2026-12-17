@@ -4,7 +4,7 @@ import { APP_NAME as appName } from "../../config/app";
 import { isManagerRole } from "../../types";
 import { onPullDownRefresh, onShow } from "@dcloudio/uni-app";
 import { api } from "../../api";
-import { isRetryable } from "../../api/request";
+import { getStaffToken, isRetryable, setStaffToken, staffTokenRef } from "../../api/request";
 import { useSessionStore, isBindRequired } from "../../stores/session";
 import { fenToYuan } from "../../utils/money";
 import { quickAction, type QuickAction } from "../../utils/task-actions";
@@ -52,8 +52,9 @@ const shiftState = computed(() => {
 });
 
 async function load() {
+  guest.value = false;
   error.value = false;
-  loading.value = true;
+  loading.value = !data.value;
   try {
     await session.ensure();
     // IKXLWS 冷启动预热订阅模板：上岗引导渲染前 profile 已在路上，
@@ -88,8 +89,10 @@ async function load() {
   } catch (e) {
     // IKC4IN：未绑定员工（游客）→ 功能引导态，不强制登录；
     // ADR-0005(IKA00R)：网络/服务故障进整页错误态，业务拒绝由 request 层 toast
-    if (isBindRequired(e)) guest.value = true;
-    else if (isRetryable(e)) error.value = true;
+    if (isBindRequired(e)) {
+      data.value = undefined;
+      guest.value = true;
+    } else if (isRetryable(e) && !data.value) error.value = true;
   } finally {
     loading.value = false;
   }
@@ -203,15 +206,16 @@ function dismissGuide() {
   guideVisible.value = false;
 }
 /* V4 夜宵模式守卫（骨架门）：onShow 先等守卫结论——night 直接 reLaunch
-   夜宵工作台（本页只出骨架，白天内容从未画出 → 无闪屏）；day 才渲染白天内容 */
+   夜宵工作台（本页只出骨架，白天内容从未画出 → 无闪屏）；已有数据时走
+   stale-while-revalidate 静默刷新，不再闪全屏骨架 */
 onShow(async () => {
-  loading.value = true;
+  if (!data.value) loading.value = true;
   const mode = await dayTabGuard("home");
   if (mode !== "day") return;
-  loading.value = false;
-  load();
+  void load();
 });
-const isLogged = computed(() => !!uni.getStorageSync("staffToken"));
+getStaffToken();
+const isLogged = computed(() => !!staffTokenRef.value);
 // #ifdef H5
 const h5Development = import.meta.env.DEV;
 /** H5 联调入口（小程序不包含此代码）；夜宵使用本机独立预览的动态会话。 */
@@ -234,7 +238,7 @@ function h5TestLogin(key: keyof typeof H5_TEST_ACCOUNTS | "night") {
     return;
   }
   const role: StaffRole = key === "rider" ? "fulltime-rider" : "intern-building-manager";
-  uni.setStorageSync("staffToken", acc.token);
+  setStaffToken(acc.token);
   uni.setStorageSync("staffTokenRole", role);
   uni.setStorageSync("staffRole", role);
   uni.reLaunch({ url: "/pages/index/index" });

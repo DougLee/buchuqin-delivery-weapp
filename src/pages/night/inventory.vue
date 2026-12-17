@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { nightHistoryContext } from "../../utils/nightMode";
-import { computed, ref, watch } from "vue";
+import { computed, ref, shallowRef, watch } from "vue";
 import { onLoad, onPullDownRefresh, onShow } from "@dcloudio/uni-app";
 import { api } from "../../api";
 import ProofImagePicker from "../../components/ProofImagePicker.vue";
@@ -15,12 +15,24 @@ import type {
 const session = useSessionStore();
 const campusEnabled = ref(false);
 const tab = ref("stocktake");
-const products = ref<NightProduct[]>([]);
-const reports = ref<NightInventoryReport[]>([]);
-const txns = ref<NightInventoryTxn[]>([]);
+const products = shallowRef<NightProduct[]>([]);
+const reports = shallowRef<NightInventoryReport[]>([]);
+const txns = shallowRef<NightInventoryTxn[]>([]);
 const reportPage = ref(1), reportTotal = ref(0), txnPage = ref(1), txnTotal = ref(0);
 const moreLoading = ref(false);
 let loadGeneration = 0;
+type TabSource = "products" | "reports" | "txns";
+const loadedTabs = new Set<TabSource>();
+function tabSource(t: string): TabSource {
+  if (t === "reports") return "reports";
+  if (t === "txns") return "txns";
+  return "products";
+}
+function switchTab(id: string) {
+  if (tab.value === id) return;
+  tab.value = id;
+  if (!loadedTabs.has(tabSource(id))) void load();
+}
 const loading = ref(false),
   failed = ref(false),
   busy = ref(false),
@@ -92,28 +104,41 @@ onPullDownRefresh(async () => {
   }
 });
 async function load(reset = false) {
+  const isReset = reset === true;
+  if (isReset) loadedTabs.clear();
   const generation = ++loadGeneration;
-  loading.value = true;
+  const sourceBefore = tabSource(tab.value);
+  loading.value = isReset || !loadedTabs.has(sourceBefore);
   failed.value = false;
   try {
     await session.ensure();
     const ctx = await nightHistoryContext(); if (!ctx) return;
-    campusEnabled.value = ctx.nightEnabled === true;
-    const [catalog, reportResult, txnResult] = await Promise.all([
-      campusEnabled.value ? api.nightProducts() : Promise.resolve([]),
-      api.nightInventoryReports(),
-      api.nightInventoryTxns(),
-    ]);
     if (generation !== loadGeneration) return;
+    campusEnabled.value = ctx.nightEnabled === true;
     if (!campusEnabled.value && !['reports', 'txns'].includes(tab.value)) tab.value = 'reports';
-    products.value = catalog;
-    reports.value = reportResult.items;
-    txns.value = txnResult.items;
-    reportPage.value = reportResult.page;
-    reportTotal.value = reportResult.total;
-    txnPage.value = txnResult.page;
-    txnTotal.value = txnResult.total;
-    if (reset) {
+    const source = tabSource(tab.value);
+    loading.value = isReset || !loadedTabs.has(source);
+    if (source === "products") {
+      const catalog = campusEnabled.value ? await api.nightProducts() : [];
+      if (generation !== loadGeneration) return;
+      products.value = catalog;
+      loadedTabs.add("products");
+    } else if (source === "reports") {
+      const reportResult = await api.nightInventoryReports();
+      if (generation !== loadGeneration) return;
+      reports.value = reportResult.items;
+      reportPage.value = reportResult.page;
+      reportTotal.value = reportResult.total;
+      loadedTabs.add("reports");
+    } else {
+      const txnResult = await api.nightInventoryTxns();
+      if (generation !== loadGeneration) return;
+      txns.value = txnResult.items;
+      txnPage.value = txnResult.page;
+      txnTotal.value = txnResult.total;
+      loadedTabs.add("txns");
+    }
+    if (isReset) {
       selected.value = {};
       counts.value = {};
       versions.value = {};
@@ -134,13 +159,13 @@ async function loadMore(kind: 'reports' | 'txns') {
       const result = await api.nightInventoryReports(reportPage.value + 1);
       if (generation !== loadGeneration) return;
       const seen = new Set(reports.value.map(row => row.id));
-      reports.value.push(...result.items.filter(row => !seen.has(row.id)));
+      reports.value = [...reports.value, ...result.items.filter(row => !seen.has(row.id))];
       reportPage.value = result.page; reportTotal.value = result.total;
     } else {
       const result = await api.nightInventoryTxns(undefined, txnPage.value + 1);
       if (generation !== loadGeneration) return;
       const seen = new Set(txns.value.map(row => row.id));
-      txns.value.push(...result.items.filter(row => !seen.has(row.id)));
+      txns.value = [...txns.value, ...result.items.filter(row => !seen.has(row.id))];
       txnPage.value = result.page; txnTotal.value = result.total;
     }
   } catch { uni.showToast({ title: '加载失败，可点击重试', icon: 'none' }); }
@@ -233,6 +258,7 @@ async function submit() {
     tab.value = "reports";
     reason.value = "";
     photos.value = [];
+    loadedTabs.clear();
     await load();
     toast("已提交校区审核");
   } catch {
@@ -264,7 +290,7 @@ function resubmit(report: NightInventoryReport) {
         :key="t.id"
         :class="{ active: tab === t.id }"
         :disabled="busy || (!campusEnabled && ['stocktake','loss'].includes(t.id))"
-        @tap="tab = t.id"
+        @tap="switchTab(t.id)"
       >
         {{ t.name }}
       </button></view
@@ -353,6 +379,7 @@ function resubmit(report: NightInventoryReport) {
               :key="url"
               :src="url"
               mode="aspectFill"
+              lazy-load
               @tap="preview(url, r.photos || [])"
           /></view>
           <button
@@ -398,6 +425,7 @@ function resubmit(report: NightInventoryReport) {
             ><image
               :src="url"
               mode="aspectFill"
+              lazy-load
               @tap="preview(url, photos)"
             /><button @tap="removePhoto(n)">移除</button></view
           ></view

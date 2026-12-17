@@ -34,15 +34,17 @@ const commissionHint = computed(() =>
     ? `按销售额 ×${(commissionRate.value / 100).toFixed(1)}%`
     : "按单计酬",
 );
-async function load(m = month.value) {
+async function load(m?: string) {
+  const targetMonth = typeof m === "string" ? m : month.value;
+  guest.value = false;
   error.value = false;
-  loading.value = true;
+  loading.value = !bill.value;
   try {
     await session.ensure();
     // #112：主数据是佣金账单；计酬模式顺带从 dashboard 根级取（宽位断言，
     // 拉失败不影响账单展示，缺省「按单计酬」）
     const [billData, dash] = await Promise.all([
-      api.commissions(session.role, m || undefined),
+      api.commissions(session.role, targetMonth || undefined),
       api.dashboard(session.role).catch(() => null),
     ]);
     bill.value = billData;
@@ -54,22 +56,24 @@ async function load(m = month.value) {
     commissionRate.value = Number(
       billExtra.commissionRate ?? dash?.commissionRate ?? 0,
     );
-    if (!m) month.value = nowMonth();
+    if (!targetMonth) month.value = nowMonth();
   } catch (e) {
     // IKC4IN：游客进引导态；ADR-0005(IKA00R)：网络/服务故障进整页错误态
-    if (isBindRequired(e)) guest.value = true;
-    else if (isRetryable(e)) error.value = true;
+    if (isBindRequired(e)) {
+      bill.value = undefined;
+      guest.value = true;
+    } else if (isRetryable(e) && !bill.value) error.value = true;
   } finally {
     loading.value = false;
   }
 }
-/* V4 夜宵模式守卫（骨架门）：night → reLaunch 夜宵收入页（本页只出骨架防闪屏） */
+/* V4 夜宵模式守卫（骨架门）：night → reLaunch 夜宵收入页（本页只出骨架防闪屏）；
+   已有数据时走 stale-while-revalidate 静默刷新，不再闪全屏骨架 */
 onShow(async () => {
-  loading.value = true;
+  if (!bill.value) loading.value = true;
   const mode = await dayTabGuard("income");
   if (mode !== "day") return;
-  loading.value = false;
-  load();
+  void load();
 });
 /** 访客登录入口（IKC4IN）：用户自主点击后进登录页 */
 const goLogin = () => uni.navigateTo({ url: "/pages/login/index" });
@@ -114,7 +118,7 @@ const week = computed(() => {
 </script>
 <template>
   <view v-if="error" class="page income-page"
-    ><view class="retry card" role="button" @tap="load"
+    ><view class="retry card" role="button" @tap="load()"
       ><text class="retry__title">加载失败</text
       ><text class="retry__sub">网络异常或服务暂不可用，点击重试</text></view
     ></view

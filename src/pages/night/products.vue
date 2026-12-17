@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ensureNightCampus } from "../../utils/nightMode";
-import { computed, ref } from "vue";
+import { computed, ref, shallowRef } from "vue";
 import { onShow } from "@dcloudio/uni-app";
 import { api } from "../../api";
 import { useSessionStore, isBindRequired } from "../../stores/session";
@@ -12,7 +12,7 @@ import type { NightProduct } from "../../types";
  * 仅可切换本店上下架。恢复上架时后端校验主档停售（楼长不能绕过后台停售）。
  */
 const session = useSessionStore();
-const items = ref<NightProduct[]>([]);
+const items = shallowRef<NightProduct[]>([]);
 const loading = ref(false);
 const error = ref(false);
 const guest = ref(false);
@@ -42,7 +42,7 @@ const goStock = () => uni.navigateTo({ url: "/pages/night/stock" });
 async function load() {
   guest.value = false;
   error.value = false;
-  loading.value = true;
+  loading.value = !items.value.length;
   try {
     await session.ensure();
     if (!(await ensureNightCampus())) return;
@@ -57,12 +57,18 @@ async function load() {
 }
 onShow(load);
 
+function patchProduct(id: string, patch: Partial<NightProduct>) {
+  items.value = items.value.map((item) =>
+    item.id === id ? { ...item, ...patch } : item,
+  );
+}
+
 /** 写请求失败时，原位核对该商品（例如后台刚停售，或响应丢失）。 */
-async function reconcileProduct(p: NightProduct) {
+async function reconcileProduct(id: string) {
   try {
-    const latest = (await api.nightProducts()).find(item => item.id === p.id);
-    if (latest) Object.assign(p, latest);
-    else items.value = items.value.filter(item => item !== p);
+    const latest = (await api.nightProducts()).find(item => item.id === id);
+    if (latest) patchProduct(id, latest);
+    else items.value = items.value.filter(item => item.id !== id);
     if (!categories.value.includes(category.value)) category.value = "";
   } catch {
     // 无法核对时，保留操作前的状态。
@@ -74,15 +80,18 @@ async function toggle(p: NightProduct) {
   if (acting.value.has(p.id) || !p.saleAllowed || p.catalogStatus !== "on-sale") return;
   acting.value.add(p.id);
   const previous = p.onShelf;
-  p.onShelf = !previous;
+  const nextOnShelf = !previous;
+  patchProduct(p.id, { onShelf: nextOnShelf });
   try {
-    const result = await api.nightToggleShelf(p.id, p.onShelf);
-    p.onShelf = result.onShelf;
-    p.purchasable = p.onShelf && p.stock > 0 && p.saleAllowed && p.catalogStatus === "on-sale";
-    uni.showToast({ title: p.onShelf ? "已上架" : "已下架", icon: "success" });
+    const result = await api.nightToggleShelf(p.id, nextOnShelf);
+    patchProduct(p.id, {
+      onShelf: result.onShelf,
+      purchasable: result.onShelf && p.stock > 0 && p.saleAllowed && p.catalogStatus === "on-sale",
+    });
+    uni.showToast({ title: result.onShelf ? "已上架" : "已下架", icon: "success" });
   } catch {
-    p.onShelf = previous;
-    await reconcileProduct(p);
+    patchProduct(p.id, { onShelf: previous });
+    await reconcileProduct(p.id);
   } finally {
     acting.value.delete(p.id);
   }
@@ -103,16 +112,14 @@ async function saveFeatured(
   if (acting.value.has(p.id)) return;
   acting.value.add(p.id);
   const previous = { featured: p.featured, featuredSort: p.featuredSort };
-  p.featured = featured;
-  p.featuredSort = featuredSort ?? 0;
+  patchProduct(p.id, { featured, featuredSort: featuredSort ?? 0 });
   try {
     const r = await api.nightSetFeatured(p.id, featured, featuredSort);
-    p.featured = r.featured;
-    p.featuredSort = r.featuredSort;
+    patchProduct(p.id, { featured: r.featured, featuredSort: r.featuredSort });
     uni.showToast({ title: featured ? "已设为推荐" : "已取消推荐", icon: "success" });
   } catch {
-    Object.assign(p, previous);
-    await reconcileProduct(p);
+    patchProduct(p.id, previous);
+    await reconcileProduct(p.id);
   } finally {
     acting.value.delete(p.id);
   }
@@ -197,6 +204,7 @@ function editFeaturedSort(p: NightProduct) {
                 class="row__img"
                 :src="p.image"
                 mode="aspectFill"
+                lazy-load
               ></image>
               <view v-else class="row__img row__img--ph"
                 ><text>{{ p.name.slice(0, 1) }}</text></view

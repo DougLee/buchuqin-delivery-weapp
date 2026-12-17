@@ -6,13 +6,18 @@ const emit = defineEmits<{ (e: 'update:modelValue', value: string[]): void; (e: 
 const busy = ref(false);
 async function upload(paths: string[]) {
   if (busy.value || props.disabled) return;
+  const queue = paths.slice(0, Math.max(0, props.max - props.modelValue.length));
+  if (!queue.length) return;
   busy.value = true; emit('busy', true);
   try {
-    for (const path of paths.slice(0, Math.max(0, props.max - props.modelValue.length))) {
-      const url = await uploadImage(path);
-      emit('update:modelValue', [...props.modelValue, url]);
-    }
-  } catch (error) { uni.showToast({ title: error instanceof Error ? error.message : '图片上传失败，请重试', icon: 'none' }); }
+    const urls = await Promise.all(queue.map(path => uploadImage(path)));
+    emit('update:modelValue', [...props.modelValue, ...urls]);
+  } catch (error) {
+    // #ifndef MP-WEIXIN
+    // MP-WEIXIN 端 uploadImage 内部已统一 toast 具体错误原因，避免重复弹窗
+    uni.showToast({ title: error instanceof Error ? error.message : '图片上传失败，请重试', icon: 'none' });
+    // #endif
+  }
   finally { busy.value = false; emit('busy', false); }
 }
 function choose() {

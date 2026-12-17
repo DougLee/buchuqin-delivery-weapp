@@ -1,3 +1,4 @@
+import { ref } from "vue";
 import type { ApiResult } from "../types";
 import { useBusinessContextStore } from "../stores/businessContext";
 import { businessScopeKey } from "../utils/workspaceScope";
@@ -5,7 +6,37 @@ export const baseURL =
   // 本机 API 固定 3100（3000 被占），dev 裸跑不再需要前置 VITE_API_BASE_URL；生产构建同源相对路径 /api/v1
   import.meta.env.VITE_API_BASE_URL || "http://localhost:3100/api/v1";
 const BASE_URL = baseURL;
+const REQUEST_TIMEOUT_MS = 15000;
 type Options = Omit<UniApp.RequestOptions, "url">;
+
+/** 内存缓存 staffToken，消除高频 uni.getStorageSync("staffToken") 同步 I/O，并提供响应式状态 */
+let cachedToken: string | undefined;
+export const staffTokenRef = ref<string>("");
+const inFlightGet = new Map<string, Promise<unknown>>();
+
+export function getStaffToken(): string {
+  if (cachedToken === undefined) {
+    cachedToken = String(uni.getStorageSync("staffToken") || "");
+    staffTokenRef.value = cachedToken;
+  }
+  return cachedToken;
+}
+
+export function setStaffToken(token: string): void {
+  const next = token || "";
+  if (cachedToken !== next) inFlightGet.clear();
+  cachedToken = next;
+  staffTokenRef.value = next;
+  if (next) uni.setStorageSync("staffToken", next);
+  else uni.removeStorageSync("staffToken");
+}
+
+export function clearStaffToken(): void {
+  if (cachedToken) inFlightGet.clear();
+  cachedToken = "";
+  staffTokenRef.value = "";
+  uni.removeStorageSync("staffToken");
+}
 function valid<T>(v: unknown): v is ApiResult<T> {
   return typeof v === "object" && v !== null && "code" in v && "data" in v;
 }
@@ -47,7 +78,7 @@ function relogin(expired: string): Promise<Renewal> {
   }
   const result = (async () => {
     const { useSessionStore } = await import("../stores/session");
-    if (expired !== uni.getStorageSync("staffToken")) throw new Error("登录会话已变更");
+    if (expired !== getStaffToken()) throw new Error("登录会话已变更");
     const previous = useBusinessContextStore().current();
     uni.$emit("staff:session-reset");
     const next = await useSessionStore().renew(expired, previous?.staffId);
@@ -55,8 +86,8 @@ function relogin(expired: string): Promise<Renewal> {
     uni.$emit("staff:session-renewed", { from: expired, to: next.token, sameStaff: next.sameStaff, previous });
     return next;
   })().catch(error => {
-    if (expired === uni.getStorageSync("staffToken")) {
-      uni.removeStorageSync("staffToken");
+    if (expired === getStaffToken()) {
+      clearStaffToken();
       uni.$emit("staff:session-reset");
       lastFailure = { token: expired, at: Date.now() };
     }
@@ -71,15 +102,17 @@ export async function request<T>(
   path: string,
   options: Options = {},
 ): Promise<T> {
-  const token = uni.getStorageSync("staffToken") as string;
+  const token = getStaffToken();
+  const method = (options.method || "GET").toUpperCase();
   const authenticating = path === "/auth/wechat-login" || path === "/auth/staff-bind";
-  const scopedWrite = options.method && options.method !== "GET" && options.method !== "HEAD"
+  const scopedWrite = method !== "GET" && method !== "HEAD"
     && !authenticating && path !== "/auth/wechat-unbind";
   // 请求在途时也可能更换楼栋或门店。重试依据提交时的范围。
   const submittedScope = scopedWrite ? useBusinessContextStore().current() : undefined;
   const send = (authToken: string, retried: boolean) =>
     new Promise<T>((resolve, reject) =>
       uni.request({
+        timeout: REQUEST_TIMEOUT_MS,
         ...options,
         url: BASE_URL + path,
         header: {
@@ -87,7 +120,7 @@ export async function request<T>(
           ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
         },
         success: async (res) => {
-          const currentToken = uni.getStorageSync("staffToken") as string;
+          const currentToken = getStaffToken();
           if (authToken && authToken !== currentToken) {
             reject(new ApiError("登录会话已变更", "business"));
             return;
@@ -96,7 +129,7 @@ export async function request<T>(
           if (res.statusCode === 401 && !retried && authToken !== unconfirmedToken && !authenticating) {
             try {
               const next = await relogin(authToken);
-              if (!next.sameStaff || next.token !== uni.getStorageSync("staffToken")
+              if (!next.sameStaff || next.token !== getStaffToken()
                   || path === "/fulfillment/business-context") {
                 // 新会话的权限由 store 统一查询；原请求不能替另一位员工重放。
                 reject(new ApiError("登录会话已更新", "business"));
@@ -105,9 +138,9 @@ export async function request<T>(
                   const current = await useBusinessContextStore().read();
                   if (!submittedScope?.campusId || submittedScope.buildingId === undefined || submittedScope.nightStoreId === undefined
                       || businessScopeKey(submittedScope) !== businessScopeKey(current)
-                      || next.token !== uni.getStorageSync("staffToken")) {
+                      || next.token !== getStaffToken()) {
                     const message = "业务范围已变更，请重新确认后操作";
-                    if (next.token === uni.getStorageSync("staffToken")) uni.showToast({ title: message, icon: "none" });
+                    if (next.token === getStaffToken()) uni.showToast({ title: message, icon: "none" });
                     throw new ApiError(message, "business");
                   }
                 }
@@ -154,7 +187,7 @@ export async function request<T>(
             );
           }
           if (res.statusCode === 401 && authToken && authToken === currentToken && !authenticating) {
-            uni.removeStorageSync("staffToken");
+            clearStaffToken();
             uni.$emit("staff:session-reset");
           }
           if (authToken && path !== "/fulfillment/business-context" &&
@@ -177,7 +210,7 @@ export async function request<T>(
           reject(apiError);
         },
         fail(err) {
-          if (authToken && authToken !== uni.getStorageSync("staffToken")) {
+          if (authToken && authToken !== getStaffToken()) {
             reject(new ApiError("登录会话已变更", "business"));
             return;
           }
@@ -198,5 +231,16 @@ export async function request<T>(
         },
       }),
     );
+  if (method === "GET") {
+    const dataKey = options.data !== undefined ? `\0${JSON.stringify(options.data)}` : "";
+    const key = `${token}\0${path}${dataKey}`;
+    const existing = inFlightGet.get(key);
+    if (existing) return existing as Promise<T>;
+    const promise = send(token, false).finally(() => {
+      if (inFlightGet.get(key) === promise) inFlightGet.delete(key);
+    });
+    inFlightGet.set(key, promise);
+    return promise;
+  }
   return send(token, false);
 }

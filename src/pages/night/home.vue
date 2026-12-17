@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref } from "vue";
+import { computed, onUnmounted, ref, watch } from "vue";
 import { onHide, onPullDownRefresh, onShow } from "@dcloudio/uni-app";
 import { api } from "../../api";
 import { useSessionStore, isBindRequired } from "../../stores/session";
@@ -233,9 +233,12 @@ async function acceptPreview() {
   }
 }
 
-/** 接单倒计时徽章（预览卡 meta 格）：同订单页口径，无 timeoutAt 显示下单时间 */
+/** 接单倒计时徽章（预览卡 meta 格）：同订单页口径，仅待接单且有 timeoutAt 时启用计时 */
 const nowTick = ref(Date.now());
 let tickTimer: ReturnType<typeof setInterval> | undefined;
+const previewNeedsTick = computed(
+  () => preview.value?.status === "pending-accept" && Boolean(preview.value.timeoutAt),
+);
 function startTick() {
   nowTick.value = Date.now();
   if (!tickTimer)
@@ -245,15 +248,21 @@ function stopTick() {
   if (tickTimer) clearInterval(tickTimer);
   tickTimer = undefined;
 }
-function countdown(o: NightOrder): string {
-  if (o.status !== "pending-accept" || !o.timeoutAt) return "";
+function syncTick() {
+  if (pageVisible.value && previewNeedsTick.value) startTick();
+  else stopTick();
+}
+watch([pageVisible, previewNeedsTick], syncTick);
+const previewCountdown = computed(() => {
+  const o = preview.value;
+  if (!o || o.status !== "pending-accept" || !o.timeoutAt) return "";
   const rest = new Date(o.timeoutAt).getTime() - nowTick.value;
   if (Number.isNaN(rest)) return "";
   if (rest <= 0) return "已超时";
   const m = Math.floor(rest / 60000);
   const s = Math.floor((rest % 60000) / 1000);
   return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
-}
+});
 /** 预览卡商品件数合计 */
 const previewCount = computed(() =>
   preview.value
@@ -267,7 +276,7 @@ const go = (url: string) => uni.navigateTo({ url });
 onShow(() => {
   pageVisible.value = true;
   nightTabGuard();
-  startTick();
+  syncTick();
   uni.$off('business:context', scopeChanged);
   uni.$on('business:context', scopeChanged);
   load();
@@ -446,9 +455,9 @@ onPullDownRefresh(async () => {
           ><text>{{ previewCount }} 件</text
           ><text
             class="task__cd"
-            :class="{ 'task__cd--timeout': countdown(preview) === '已超时' }"
-            v-if="countdown(preview)"
-            >剩余 {{ countdown(preview) }}</text
+            :class="{ 'task__cd--timeout': previewCountdown === '已超时' }"
+            v-if="previewCountdown"
+            >剩余 {{ previewCountdown }}</text
           ><text class="commission"
             >¥{{ fenToYuan(preview.payableAmount) }}</text
           ></view

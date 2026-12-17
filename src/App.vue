@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onHide, onLaunch, onShow } from "@dcloudio/uni-app";
+import { getStaffToken } from "./api/request";
 import { useSessionStore } from "./stores/session";
 import { startPolling, stopPolling } from "./utils/newOrderPoller";
 import { silentTopUp } from "./utils/notifyQuota";
@@ -23,7 +24,7 @@ onLaunch(() => {
     const store = useBusinessContextStore();
     store.renew(from, to, sameStaff);
     void store.refresh().then(ctx => {
-      if (!ctx || uni.getStorageSync("staffToken") !== to) return;
+      if (!ctx || getStaffToken() !== to) return;
       if (sameStaff) {
         if (previous) onBusinessContextChange(ctx, previous);
         syncWorkspaceMode(ctx);

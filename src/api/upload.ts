@@ -1,4 +1,4 @@
-import { baseURL } from "./request";
+import { baseURL, getStaffToken } from "./request";
 import type { ApiResult } from "../types";
 
 /** 后端返回相对路径（/api/v1/uploads/...），前端拼完整地址 */
@@ -26,7 +26,7 @@ function parseResult(raw: string): { url: string } {
  * TODO(真机验证): 微信真机上传与 Bearer 头透传需真机回归。
  */
 export function uploadImage(file: string): Promise<string> {
-  const token = uni.getStorageSync("staffToken") as string;
+  const token = getStaffToken();
   // #ifdef MP-WEIXIN
   return new Promise<{ url: string }>((resolve, reject) =>
     uni.uploadFile({

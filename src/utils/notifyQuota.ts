@@ -1,4 +1,5 @@
 import { api } from "../api";
+import { getStaffToken } from "../api/request";
 import { useSessionStore } from "../stores/session";
 import { isManagerRole } from "../types";
 import type { NotifyQuotaInfo } from "../types";
@@ -23,8 +24,10 @@ let notifyTemplateId = "";
 let templateOwner = "";
 /** profile 下发组织模板后调用（profile 页/首页 ensure 时） */
 export const setNotifyTemplateId = (v?: string | null) => {
-  notifyTemplateId = v?.trim() || '';
-  templateOwner = notifyTemplateId ? String(uni.getStorageSync('staffToken') || '') : '';
+  const owner = getStaffToken();
+  notifyTemplateId = v?.trim() || "";
+  // 记录已针对当前会话完成过模板同步（即使服务端返回空模板，也不重复拉 profile）
+  templateOwner = owner;
 };
 const currentTemplateId = () => notifyTemplateId;
 
@@ -101,7 +104,7 @@ let granting = false;
 export async function grantTimes(n: number): Promise<number> {
   // H5 等无订阅消息 API 的环境 / 上一轮还在跑：直接不弹
   if (granting || typeof uni.requestSubscribeMessage !== "function") return 0;
-  const owner = String(uni.getStorageSync('staffToken') || '');
+  const owner = getStaffToken();
   if (!owner || templateOwner !== owner || !notifyTemplateId) return 0;
   granting = true;
   let ok = 0;
@@ -109,22 +112,29 @@ export async function grantTimes(n: number): Promise<number> {
     // 授权前确保模板为本组织下发值（道哥 2026-11-02）：所有点击入口
     // （首页引导/我的页补充）统一在此换模板，不再依赖 onShow 时序
     for (let i = 0; i < n; i++) {
-      if (owner !== uni.getStorageSync('staffToken') || !(await askOnce())) break;
+      if (owner !== getStaffToken() || !(await askOnce())) break;
       ok++;
     }
-    if (owner !== uni.getStorageSync('staffToken')) return 0;
+    if (owner !== getStaffToken()) return 0;
     if (ok > 0) {
       // 上报失败不回滚（用户已真实授权，额度以服务端记账为准，request 层已 toast）
+      let refreshed = false;
       try {
-        await api.notifyGrant(ok);
+        const res = await api.notifyGrant(ok);
+        if (typeof res?.quota === "number") {
+          cachedQuota = res.quota;
+          refreshed = true;
+        }
       } catch {
         /* 静默 */
       }
-    }
-    try {
-      cachedQuota = (await api.notifyQuota()).quota;
-    } catch {
-      /* 静默刷新缓存 */
+      if (!refreshed) {
+        try {
+          cachedQuota = (await api.notifyQuota()).quota;
+        } catch {
+          /* 静默刷新缓存 */
+        }
+      }
     }
   } finally {
     granting = false;
@@ -145,17 +155,21 @@ export async function grantTimes(n: number): Promise<number> {
  *  IKXLWS 导出：首页 load/上岗引导弹出时提前预热，消灭首次点击
  *  「通知配置加载中」竞态（微信授权要求手势内同步调用，不能点击时等网络） */
 export async function ensureTemplate(): Promise<void> {
-  const owner = String(uni.getStorageSync('staffToken') || '');
+  const owner = getStaffToken();
   if (!owner || templateOwner === owner) return;
   try {
     const p = await api.profile(useSessionStore().role);
-    if (owner === uni.getStorageSync('staffToken')) setNotifyTemplateId(p.notifyTemplateId);
+    if (owner === getStaffToken()) setNotifyTemplateId(p.notifyTemplateId);
   } catch { /* 保留未就绪状态，下一次预载可重试。 */ }
 }
 /** 点击必须使用已预载的本组织模板，不能先等网络再调用微信授权。 */
 export function notifyAuthReady(): boolean {
-  const owner = String(uni.getStorageSync('staffToken') || '');
-  if (owner && templateOwner === owner && notifyTemplateId) return true;
+  const owner = getStaffToken();
+  if (owner && templateOwner === owner) {
+    if (notifyTemplateId) return true;
+    uni.showToast({ title: "当前组织未配置通知模板", icon: "none" });
+    return false;
+  }
   void ensureTemplate();
   uni.showToast({ title: '通知配置加载中，请稍后再次点击', icon: 'none' });
   return false;
@@ -171,7 +185,7 @@ export async function silentTopUp(): Promise<void> {
     !isManagerRole(role)
   )
     return;
-  if (!uni.getStorageSync("staffToken") || granting) return;
+  if (!getStaffToken() || granting) return;
   try {
     await ensureTemplate();
     const { quota } = await fetchQuota();
