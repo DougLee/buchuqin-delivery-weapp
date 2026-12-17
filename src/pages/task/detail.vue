@@ -9,7 +9,8 @@ import { useSessionStore } from "../../stores/session";
 import { formatShort } from "../../utils/datetime";
 import { fenToYuan } from "../../utils/money";
 import { confirmModal } from "../../utils/confirm";
-import ProofImagePicker from "../../components/ProofImagePicker.vue";
+import DeliverConfirmDialog from "./components/DeliverConfirmDialog.vue";
+import TextInputDialog from "./components/TextInputDialog.vue";
 import type { Task } from "../../types";
 const session = useSessionStore(),
   task = ref<Task>();
@@ -109,8 +110,7 @@ onLoad((q) => load(String(q?.id ?? "")));
  */
 const dialogVisible = ref(false),
   dialogTitle = ref(""),
-  dialogPlaceholder = ref(""),
-  dialogInput = ref("");
+  dialogPlaceholder = ref("");
 let dialogResolve: ((v: string | null) => void) | null = null;
 function promptDialog(
   title: string,
@@ -120,7 +120,6 @@ function promptDialog(
     dialogResolve = resolve;
     dialogTitle.value = title;
     dialogPlaceholder.value = placeholder;
-    dialogInput.value = "";
     dialogVisible.value = true;
   });
 }
@@ -128,10 +127,6 @@ function settleDialog(result: string | null) {
   dialogVisible.value = false;
   dialogResolve?.(result);
   dialogResolve = null;
-}
-/** 弹层确定（IK9U4I）：trim 后提交，空串按取消语义交给调用方判断 */
-function confirmDialog() {
-  settleDialog(dialogInput.value.trim());
 }
 /** IKA0UM：扫码取货/交接扫码已随「去扫码」简化移除，包裹/寝室二维码不再使用。 */
 /** 弹文本输入框（IK8W5U 异常上报/转单）：确认返回输入值（可为空串），取消返回 null */
@@ -260,13 +255,7 @@ function locateQuiet(): Promise<{ latitude: number; longitude: number } | null> 
   });
 }
 /* ---------- 送达确认弹窗（IKA580）：凭证照片（选填）+ 备注（选填），二选一 ---------- */
-const deliverDialogOpen = ref(false),
-  deliverProofImages = ref<string[]>([]),
-  deliverRemark = ref(""),
-  deliverUploading = ref(false);
-function removeDeliverProof(index: number) {
-  deliverProofImages.value = deliverProofImages.value.filter((_, i) => i !== index);
-}
+const deliverDialogOpen = ref(false);
 async function act(action: string) {
   if (!task.value || acting.value) return;
   acting.value = true;
@@ -274,8 +263,6 @@ async function act(action: string) {
   try {
     // 送达确认（IKA580）：先弹窗收集凭证/备注，确认后由 confirmDeliver 提交
     if (action === "delivered") {
-      deliverProofImages.value = [];
-      deliverRemark.value = "";
       deliverDialogOpen.value = true;
       return;
     }
@@ -371,16 +358,8 @@ async function scanArrive() {
   }
 }
 /** 送达确认弹窗提交（IKA580）：凭证或备注二选一，定位尽力而为 */
-async function confirmDeliver() {
+async function confirmDeliver(payload: { images: string[]; remark: string }) {
   if (!task.value || acting.value) return;
-  if (customerPickup.value && !deliverProofImages.value.length) {
-    uni.showToast({ title: "请上传楼下送达凭证照片", icon: "none" });
-    return;
-  }
-  if (!deliverProofImages.value.length && !deliverRemark.value.trim()) {
-    uni.showToast({ title: "请上传凭证照片或填写备注", icon: "none" });
-    return;
-  }
   acting.value = true;
   try {
     const coords = await locateQuiet();
@@ -388,8 +367,8 @@ async function confirmDeliver() {
       task.value.id,
       "delivered",
       {
-        images: deliverProofImages.value,
-        reason: deliverRemark.value.trim() || undefined,
+        images: payload.images,
+        reason: payload.remark || undefined,
         ...(coords ?? {}),
       },
     );
@@ -549,79 +528,21 @@ async function confirmDeliver() {
       ></view
     >
   </view>
-  <!-- 自绘输入弹层（IK9AX1）：扫码兜底 / 转单原因 / 异常备注 -->
-  <view v-if="dialogVisible" class="input-dialog"
-    ><view class="input-dialog__mask" @tap="settleDialog(null)"></view
-    ><view class="input-dialog__panel"
-      ><text class="input-dialog__title">{{ dialogTitle }}</text
-      ><input
-        v-model="dialogInput"
-        class="input-dialog__input"
-        :placeholder="dialogPlaceholder"
-        placeholder-class="input-dialog__placeholder"
-        :focus="dialogVisible"
-        confirm-type="done"
-        @confirm="confirmDialog()"
-      /><view class="input-dialog__actions"
-      ><button class="input-dialog__btn" @tap="settleDialog(null)">
-        取消
-      </button
-      ><button
-        class="input-dialog__btn input-dialog__btn--primary"
-        @tap="confirmDialog()"
-      >
-        确定
-      </button></view
-    ></view
-  ></view
-  >
-  <!-- 送达确认弹窗（IKA580）：凭证照片 + 备注，二选一 -->
-  <view v-if="deliverDialogOpen" class="input-dialog"
-    ><view class="input-dialog__mask"></view
-    ><view class="input-dialog__panel deliver-panel"
-      ><text class="input-dialog__title">{{ deliveredLabel }}</text
-      ><text class="deliver-hint"
-        >{{
-          customerPickup
-            ? "请上传楼下送达凭证照片，提交后将通知用户确认取货"
-            : "上传凭证照片或填写备注（用户不在、放某地等情况留证），至少完成一项"
-        }}</text
-      ><view class="deliver-photos"
-        ><view
-          v-for="(img, i) in deliverProofImages"
-          :key="img"
-          class="deliver-photo"
-          ><image :src="img" mode="aspectFill" @tap="removeDeliverProof(i)"
-        /></view
-        ><ProofImagePicker
-          v-if="deliverProofImages.length < 3"
-          v-model="deliverProofImages"
-          :max="3"
-          :disabled="acting"
-          theme="day"
-          label="＋ 凭证"
-          @busy="deliverUploading = $event"
-        /></view
-      ><input
-        v-model="deliverRemark"
-        class="input-dialog__input"
-        maxlength="100"
-        placeholder="备注（选填）：如放门口 / 用户不在"
-        placeholder-class="input-dialog__placeholder"
-      /><view class="input-dialog__actions"
-      ><button class="input-dialog__btn" @tap="deliverDialogOpen = false">
-        取消
-      </button
-      ><button
-        class="input-dialog__btn input-dialog__btn--primary"
-        :disabled="acting || deliverUploading"
-        @tap="confirmDeliver"
-      >
-        确认送达
-      </button></view
-    ></view
-  ></view
-  >
+  <TextInputDialog
+    :visible="dialogVisible"
+    :title="dialogTitle"
+    :placeholder="dialogPlaceholder"
+    @cancel="settleDialog(null)"
+    @confirm="settleDialog"
+  />
+  <DeliverConfirmDialog
+    :visible="deliverDialogOpen"
+    :title="deliveredLabel"
+    :customer-pickup="customerPickup"
+    :submitting="acting"
+    @cancel="deliverDialogOpen = false"
+    @confirm="confirmDeliver"
+  />
 </template>
 <style scoped lang="scss">
 @import "../../styles/theme.scss";
@@ -781,64 +702,6 @@ async function confirmDeliver() {
   display: flex;
   align-items: center;
 }
-.input-dialog__mask {
-  position: fixed;
-  inset: 0;
-  background: rgba(15, 30, 20, 0.5);
-  z-index: 998;
-}
-.input-dialog__panel {
-  position: fixed;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
-  width: 600rpx;
-  z-index: 999;
-  background: #fff;
-  border-radius: 28rpx;
-  padding: 40rpx 32rpx 28rpx;
-  box-sizing: border-box;
-}
-.input-dialog__title {
-  display: block;
-  text-align: center;
-  font-size: 34rpx;
-  font-weight: 900;
-  margin-bottom: 26rpx;
-}
-.input-dialog__input {
-  height: 92rpx;
-  border: 2rpx solid $line;
-  border-radius: 18rpx;
-  background: $paper;
-  padding: 0 24rpx;
-  font-size: 30rpx;
-}
-.input-dialog__placeholder {
-  color: #8a938d;
-}
-.input-dialog__actions {
-  display: flex;
-  gap: 18rpx;
-  margin-top: 28rpx;
-}
-.input-dialog__btn {
-  flex: 1;
-  min-height: 88rpx;
-  margin: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 44rpx;
-  background: $paper;
-  color: $ink;
-  font-size: 30rpx;
-  font-weight: 700;
-}
-.input-dialog__btn--primary {
-  background: $primary-dark;
-  color: #fff;
-}
 .actions {
   /* 2026-09-07 道哥二轮：主/次按钮等宽横排（原 1.4:1 视觉不等宽显凌乱）；
      单按钮时通栏，三个及以上自动换行等宽 */
@@ -894,38 +757,6 @@ async function confirmDeliver() {
 .actions--dense button:active {
   opacity: 0.85;
   transform: translateY(2rpx);
-}
-/* 送达确认弹窗（IKA580）：凭证缩略图 + 备注 */
-.deliver-panel {
-  width: 640rpx;
-}
-.deliver-hint {
-  display: block;
-  font-size: 22rpx;
-  color: $muted;
-  margin-bottom: 20rpx;
-}
-.deliver-photos {
-  display: flex;
-  gap: 16rpx;
-  margin-bottom: 22rpx;
-}
-.deliver-photo {
-  width: 140rpx;
-  height: 140rpx;
-  border-radius: 18rpx;
-  overflow: hidden;
-  background: $soft;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-weight: 900;
-  color: $primary-dark;
-  font-size: 40rpx;
-}
-.deliver-photo image {
-  width: 100%;
-  height: 100%;
 }
 .danger {
   min-height: 88rpx;

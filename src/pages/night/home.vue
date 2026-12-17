@@ -11,6 +11,8 @@ import { canManageNightStore, currentBizContext, ensureNightCampus, nightTabGuar
 import { businessScopeKey } from "../../utils/workspaceScope";
 import NightTabBar from "../../components/NightTabBar.vue";
 import WorkspaceSwitch from "../../components/WorkspaceSwitch.vue";
+import NightHeroCard from "./components/NightHeroCard.vue";
+import NightOrderPreviewCard from "./components/NightOrderPreviewCard.vue";
 /* 自定义导航（navigationStyle: custom）：内容避开状态栏+胶囊区 */
 const statusBarH = uni.getSystemInfoSync().statusBarHeight || 0;
 import type {
@@ -224,12 +226,6 @@ async function acceptPreview() {
 /** 接单倒计时徽章（预览卡 meta 格）：同订单页口径，仅待接单且有 timeoutAt 时启用计时 */
 const { countdown: previewCountdown, sync: syncTick, stop: stopTick } =
   useOrderCountdown(preview, pageVisible);
-/** 预览卡商品件数合计 */
-const previewCount = computed(() =>
-  preview.value
-    ? preview.value.items.reduce((s, i) => s + i.quantity, 0)
-    : 0,
-);
 
 /** 二级功能页入口：navigateTo 保留返回栈（tab 主页与二级页的分工） */
 const go = (url: string) => uni.navigateTo({ url });
@@ -299,30 +295,14 @@ onPullDownRefresh(async () => {
     </view>
 
     <template v-else-if="dash">
-      <!-- 紧凑主卡：问候与真实待接单数；月光轨道仅作低对比背景。 -->
-      <view class="hero">
-        <view class="hero__glow"></view>
-        <view class="hero__sky" aria-hidden="true">
-          <view class="hero__orbit hero__orbit--outer"></view>
-          <view class="hero__orbit hero__orbit--inner"></view>
-          <view class="hero__moon"></view>
-          <view class="hero__star hero__star--one"></view>
-          <view class="hero__star hero__star--two"></view>
-        </view>
-        <view class="hero__top"
-          ><view
-            ><text class="eyebrow">TONIGHT · 夜宵经营</text
-            ><text class="hello">{{ greeting }}</text></view
-          ><!-- 营业状态徽章：营业中金黄实底（shift--on），其余灰 -->
-          <text v-if="!workspaceSwitchVisible" class="shift" :class="{ 'shift--on': dash.store.status === 'open' }">{{
-            statusText
-          }}</text></view
-        >
-        <view class="hero__metric"
-          ><text class="metric__number">{{ dash.pendingOrders }}</text
-          ><view><text class="metric__unit">单待接单</text></view></view
-        >
-      </view>
+      <NightHeroCard
+        :greeting="greeting"
+        :status-text="statusText"
+        :is-open="dash.store.status === 'open'"
+        :show-status-badge="!workspaceSwitchVisible"
+        :pending-orders="dash.pendingOrders"
+        :paused="!pageVisible"
+      />
 
       <!-- 营业单一开关（道哥 2026-11-09：暂停/打烊语义合并简化）——
            营业中=收店；已暂停=恢复营业；已收店=开始营业。后端端点不变。 -->
@@ -391,63 +371,14 @@ onPullDownRefresh(async () => {
           ><text class="link-chip">全部订单</text></text
         ></view
       >
-      <!-- 最新待接单预览卡（task card 同白天骨架）：整卡进订单 tab，
-           行内金黄 quick-btn 一键接单（同订单页 accept 口径） -->
-      <view
-        v-if="preview"
-        class="task card"
-        role="button"
-        @tap="switchNightTab('orders')"
-      >
-        <view class="task__accent"></view>
-        <view class="task__head"
-          ><text class="package">{{ preview.orderNo }}</text
-          ><text class="status">{{ preview.statusText }}</text></view
-        >
-        <view class="task__destination"
-          ><view class="floor"
-            ><text>{{ preview.address.room }}</text></view
-          ><view
-            ><text class="building">{{ preview.address.buildingName }}</text
-            ><text class="contact">{{ preview.address.contactName }} {{ preview.address.phone }}</text></view
-          ></view
-        >
-        <view class="task__meta"
-          ><text>{{ previewCount }} 件</text
-          ><text
-            class="task__cd"
-            :class="{ 'task__cd--timeout': previewCountdown === '已超时' }"
-            v-if="previewCountdown"
-            >剩余 {{ previewCountdown }}</text
-          ><text class="commission"
-            >¥{{ fenToYuan(preview.payableAmount) }}</text
-          ></view
-        >
-        <view class="task__action"
-          ><button
-            class="quick-btn"
-            :disabled="accepting"
-            @tap.stop="acceptPreview"
-          >
-            {{ accepting ? "接单中…" : "接 单" }}
-          </button></view
-        >
-      </view>
-      <!-- 待接单空态（对齐白天空态引导）：去订单 tab 看看 -->
-      <view
-        v-else-if="!previewLoading"
-        class="empty card"
-        role="button"
-        @tap="switchNightTab('orders')"
-        >
-        <view class="empty__illustration" aria-hidden="true">
-          <view class="empty__bag"></view>
-          <view class="empty__spark"></view>
-        </view>
-        <text class="empty__title">暂无待接订单</text>
-        <text class="empty__description">去订单页查看配送进度</text>
-      </view
-      >
+      <NightOrderPreviewCard
+        :order="preview"
+        :loading="previewLoading"
+        :countdown="previewCountdown"
+        :accepting="accepting"
+        @open-orders="switchNightTab('orders')"
+        @accept="acceptPreview"
+      />
 
       <!-- 库存货值紧凑行卡（V4 已有，保留）：押金行卡按道哥 2026-11 反馈移除，
            押金详情走「我的」夜宵经营分组 -->
@@ -534,82 +465,8 @@ onPullDownRefresh(async () => {
   border: 1px solid rgba(255, 226, 160, 0.16);
   font-size: 24rpx;
 }
-.night-home .empty {
-  position: relative;
-  overflow: hidden;
-  display: flex;
-  align-items: center;
-  gap: 6rpx;
-  flex-direction: column;
-  padding: 38rpx 24rpx;
-  background: linear-gradient(135deg, rgba(32, 57, 40, 0.92), rgba(30, 43, 30, 0.94));
-  color: $nb-home-muted;
-}
-.empty__illustration {
-  position: relative;
-  display: grid;
-  place-items: center;
-  width: 92rpx;
-  height: 92rpx;
-  margin-bottom: 8rpx;
-  border-radius: 50%;
-  background: radial-gradient(circle, rgba(255, 226, 160, 0.12), transparent 72%);
-}
-.empty__bag {
-  position: relative;
-  width: 42rpx;
-  height: 40rpx;
-  border-radius: 9rpx 9rpx 13rpx 13rpx;
-  border: 2rpx solid $nb-home-gold;
-  transform: rotate(-9deg);
-}
-.empty__bag:before {
-  content: "";
-  position: absolute;
-  width: 18rpx;
-  height: 16rpx;
-  top: -12rpx;
-  left: 10rpx;
-  border: 2rpx solid $nb-home-gold;
-  border-bottom: none;
-  border-radius: 12rpx 12rpx 0 0;
-}
-.empty__bag:after {
-  content: "";
-  position: absolute;
-  width: 14rpx;
-  height: 7rpx;
-  top: 15rpx;
-  left: 12rpx;
-  border-bottom: 2rpx solid $nb-home-gold;
-  border-radius: 50%;
-}
-.empty__spark {
-  position: absolute;
-  top: 13rpx;
-  right: 14rpx;
-  width: 8rpx;
-  height: 8rpx;
-  background: $nb-home-jade;
-  transform: rotate(45deg);
-}
-.empty__title {
-  font-size: 30rpx;
-  font-weight: 600;
-  color: $nb-home-text;
-}
-.empty__description {
-  font-size: 24rpx;
-  line-height: 1.7;
-  color: $nb-home-muted;
-}
 .nav,
-.identity,
-.hero__top,
-.hero__metric,
-.task__head,
-.task__meta,
-.task__action {
+.identity {
   display: flex;
   align-items: center;
 }
@@ -671,146 +528,6 @@ onPullDownRefresh(async () => {
   font-size: 24rpx;
   color: $nb-home-muted;
   margin-top: 2rpx;
-}
-/* ---------- 月光主卡：轨道装饰与文案分层，月相只作装饰 ---------- */
-.hero {
-  position: relative;
-  overflow: hidden;
-  padding: 30rpx 32rpx;
-  border-radius: 32rpx;
-  background: $nb-home-hero;
-  border: 1px solid rgba(210, 235, 171, 0.28);
-  box-shadow: inset 0 1px 0 rgba(245, 248, 204, 0.16), 0 20rpx 55rpx rgba(0, 16, 9, 0.23);
-  color: $nb-home-text;
-}
-.hero__glow {
-  position: absolute;
-  width: 600rpx;
-  height: 600rpx;
-  border-radius: 50%;
-  right: -240rpx;
-  top: -200rpx;
-  pointer-events: none;
-  background: radial-gradient(
-    circle,
-    rgba(227, 218, 132, 0.24),
-    rgba(102, 167, 98, 0.12) 42%,
-    transparent 70%
-  );
-}
-.hero__sky {
-  position: absolute;
-  right: 0;
-  top: 42rpx;
-  width: 210rpx;
-  height: 160rpx;
-  opacity: 0.78;
-  pointer-events: none;
-  animation: moon-float 12s ease-in-out infinite alternate;
-}
-.hero__moon {
-  position: absolute;
-  top: 22rpx;
-  right: 60rpx;
-  width: 64rpx;
-  height: 64rpx;
-  border-radius: 50%;
-  background: linear-gradient(130deg, #fff0bf, #dfcd8e 45%, #9d9c62);
-  box-shadow: inset -20rpx -12rpx 0 rgba(46, 66, 39, 0.84), 0 0 55rpx rgba(241, 217, 138, 0.15);
-}
-.hero__orbit {
-  position: absolute;
-  width: 200rpx;
-  height: 90rpx;
-  top: 26rpx;
-  left: 0;
-  border: 1px solid rgba(223, 228, 162, 0.26);
-  border-radius: 50%;
-  transform: rotate(-32deg);
-}
-.hero__orbit--outer {
-  width: 218rpx;
-  height: 126rpx;
-  top: 8rpx;
-  left: -4rpx;
-  border-color: rgba(207, 229, 173, 0.1);
-}
-.hero__star {
-  position: absolute;
-  width: 7rpx;
-  height: 7rpx;
-  border-radius: 50%;
-  background: $nb-home-gold;
-  box-shadow: 0 0 12rpx rgba(255, 226, 160, 0.36);
-}
-.hero__star--one { top: 24rpx; left: 24rpx; }
-.hero__star--two { top: 110rpx; right: 24rpx; opacity: 0.6; }
-.hero__top {
-  position: relative;
-  z-index: 1;
-  justify-content: space-between;
-}
-.eyebrow,
-.hello {
-  display: block;
-}
-.eyebrow {
-  color: $nb-home-gold;
-  font-size: 20rpx;
-  font-weight: 800;
-  letter-spacing: 2rpx;
-}
-.hello {
-  font-size: 30rpx;
-  font-weight: 800;
-  margin-top: 4rpx;
-}
-/* 营业徽章：营业中金黄实底（shift--on），其余灰白弱化 */
-.shift {
-  flex: none;
-  margin-left: 12rpx;
-  background: rgba(255, 255, 255, 0.08);
-  color: $nb-text-sub;
-  border-radius: 999rpx;
-  padding: 8rpx 18rpx;
-  font-size: 20rpx;
-  font-weight: 700;
-}
-.shift--on {
-  background: rgba(158, 223, 178, 0.16);
-  border: 1px solid rgba(177, 235, 185, 0.3);
-  color: #dbf8d0;
-  font-weight: 800;
-}
-.shift--on:before {
-  content: "";
-  display: inline-block;
-  width: 9rpx;
-  height: 9rpx;
-  margin-right: 10rpx;
-  vertical-align: 2rpx;
-  background: #bcefa4;
-  border-radius: 50%;
-  box-shadow: 0 0 0 5rpx rgba(188, 239, 164, 0.08);
-}
-.hero__metric {
-  position: relative;
-  z-index: 1;
-  gap: 18rpx;
-  margin: 20rpx 0 0;
-}
-.metric__number {
-  font-size: 88rpx;
-  line-height: 1;
-  font-weight: 600;
-  letter-spacing: -3rpx;
-  color: $nb-home-gold;
-  font-variant-numeric: tabular-nums;
-}
-.metric__unit {
-  display: block;
-  font-size: 26rpx;
-  font-weight: 600;
 }
 /* ---------- 营业开关（hero 下方主操作位，白天胶囊大按钮同构） ---------- */
 .operating-actions { display: flex; gap: 12rpx; }
@@ -927,116 +644,6 @@ onPullDownRefresh(async () => {
 .night-home .section-title__sub {
   color: $nb-text-sub;
 }
-.task {
-  position: relative;
-  overflow: hidden;
-  padding: 28rpx;
-  margin-bottom: 20rpx;
-}
-.task:active {
-  background: #1a241d;
-}
-.task__accent {
-  position: absolute;
-  left: 0;
-  top: 26rpx;
-  width: 7rpx;
-  height: 70rpx;
-  border-radius: 0 8rpx 8rpx 0;
-  background: $nb-gold;
-}
-.task__head {
-  justify-content: space-between;
-}
-.package {
-  font-size: 22rpx;
-  color: $nb-text-sub;
-  font-weight: 700;
-}
-.night-home .status {
-  background: rgba(255, 255, 255, 0.06);
-  color: $nb-text-soft;
-}
-.task__destination {
-  display: flex;
-  align-items: center;
-  gap: 18rpx;
-  margin: 24rpx 0;
-}
-/* floor 格（白天同构）：夜宵语境放寝室号 */
-.floor {
-  min-width: 76rpx;
-  height: 76rpx;
-  padding: 0 10rpx;
-  border-radius: 20rpx;
-  background: #1a241d;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  color: $nb-gold;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-.floor text {
-  font-size: 28rpx;
-  font-weight: 900;
-}
-.building {
-  display: block;
-  font-size: 34rpx;
-  font-weight: 900;
-}
-.contact {
-  display: block;
-  font-size: 20rpx;
-  color: $nb-text-sub;
-  margin-top: 4rpx;
-}
-.task__meta {
-  gap: 14rpx;
-  color: $nb-text-sub;
-  font-size: 20rpx;
-}
-/* meta 倒计时徽章格：金黄弱底（同订单页 cd 口径） */
-.task__cd {
-  color: $nb-warn;
-  background: rgba(251, 191, 36, 0.1);
-  border-radius: 10rpx;
-  padding: 3rpx 12rpx;
-  font-weight: 800;
-  font-variant-numeric: tabular-nums;
-}
-.task__cd--timeout {
-  color: $nb-danger;
-  background: rgba(248, 113, 113, 0.1);
-}
-.commission {
-  margin-left: auto;
-  color: $nb-text;
-  font-size: 25rpx;
-  font-weight: 900;
-}
-.task__action {
-  justify-content: flex-end;
-  border-top: 1px dashed rgba(255, 255, 255, 0.08);
-  margin-top: 22rpx;
-  padding-top: 18rpx;
-}
-/* 行内快捷接单（白天 quick-btn 同构）：金黄胶囊 */
-.quick-btn {
-  min-height: 44px;
-  margin: 0;
-  padding: 0 36rpx;
-  border-radius: 999rpx;
-  background: linear-gradient(135deg, #ffd75e, #ffc93c);
-  color: $nb-gold-ink;
-  font-size: 24rpx;
-  font-weight: 900;
-  display: flex;
-  align-items: center;
-}
-.quick-btn[disabled] {
-  opacity: 0.6;
-}
 /* ---------- 库存货值紧凑行卡（V4 已有，保留） ---------- */
 .nkcard {
   display: flex;
@@ -1108,12 +715,7 @@ onPullDownRefresh(async () => {
   from { transform: translate3d(-3%, -2%, 0); }
   to { transform: translate3d(8%, 5%, 0); }
 }
-@keyframes moon-float {
-  from { transform: translate3d(0, 0, 0) rotate(-3deg); }
-  to { transform: translate3d(-6rpx, -12rpx, 0) rotate(3deg); }
-}
-.night-home--paused .atmosphere__jade,
-.night-home--paused .hero__sky {
+.night-home--paused .atmosphere__jade {
   animation-play-state: paused;
 }
 .night-home [role="button"] {
@@ -1124,8 +726,7 @@ onPullDownRefresh(async () => {
 .night-home [role="button"]:active {
   opacity: 0.82;
 }
-.night-home [role="button"]:focus-visible,
-.quick-btn:focus-visible {
+.night-home [role="button"]:focus-visible {
   outline: 2px solid $nb-home-gold;
   outline-offset: 4px;
 }
@@ -1137,7 +738,6 @@ onPullDownRefresh(async () => {
 }
 @media (prefers-reduced-motion: reduce) {
   .atmosphere__jade,
-  .hero__sky,
   .home-skeleton__hero,
   .home-skeleton__stats,
   .home-skeleton__task {

@@ -17,9 +17,11 @@ import type { Performance, StaffProfile, StaffStatus } from "../../types";
 /* V4 夜宵模式：本页为白天/夜宵共享 tab 页——夜宵模式渲染深色主题变体 +
    夜宵经营分组（楼长资格），白天端渲染零变化 */
 import NightTabBar from "../../components/NightTabBar.vue";
+import NightBusinessGroup from "./components/NightBusinessGroup.vue";
+import NotifyQuotaCard from "./components/NotifyQuotaCard.vue";
+import PhoneEditSheet from "./components/PhoneEditSheet.vue";
 import { canManageNightStore, canViewNightHistory, clearWorkspaceSelection, currentBizContext, fetchBizContext, workspaceOf, type BizContext } from "../../utils/nightMode";
 import { businessScopeKey } from "../../utils/workspaceScope";
-import { nightStoreStatusText } from "../../utils/night";
 import { fenToYuan } from "../../utils/money";
 import { confirmModal } from "../../utils/confirm";
 import type { NightDashboard } from "../../types";
@@ -169,21 +171,13 @@ const hasNightHistory = ref(false);
 /** 分组实时摘要（押金/库存货值/额度/商品种数），拉不到显示 "--" */
 const nightDash = ref<NightDashboard>();
 const nightProductCount = ref<number>();
-/** 夜宵经营分组摘要行 */
-const nightDepositLine = computed(() =>
-  nightDash.value ? `¥${fenToYuan(nightDash.value.deposit)} · 可进货额度 ¥${fenToYuan(Math.max(0, nightDash.value.deposit - nightDash.value.stockValue))}` : "押金与进货额度",
-);
-const nightStockLine = computed(() => {
-  const d = nightDash.value;
-  const kinds = nightProductCount.value;
-  if (!d) return "库存货值与商品";
-  const count = kinds === undefined ? "-- 种商品" : `${kinds} 种商品`;
-  return `库存货值 ¥${fenToYuan(d.stockValue)} · ${count}`;
-});
 /** 夜宵售后待处理数（IKXW9K）：入口角标 + 摘要行 */
 const aftersalePending = ref(0);
-const aftersaleLine = computed(() =>
-  aftersalePending.value ? `${aftersalePending.value} 单待处理` : "同意 · 拒绝 · 转交平台",
+const showQuota = computed(
+  () =>
+    session.role === "fulltime-rider" ||
+    session.role === "parttime-rider" ||
+    isManagerRole(session.role),
 );
 /** 夜宵模式导航栏与原生 tabBar 切换（仅 tab 页有效）：深底白字 / 恢复白天 */
 let appliedNightChrome: boolean | undefined;
@@ -283,7 +277,6 @@ function toggleStatus() {
  *  ②手动输入（input + 同规校验）；双通道复用 applyPhone 回显 */
 const phoneSaving = ref(false);
 const phoneSheetOpen = ref(false);
-const phoneInput = ref("");
 function applyPhone(profile0: Partial<StaffProfile> | undefined, owner: string) {
   if (owner !== businessScopeKey(currentBizContext())) return;
   profileRevision++;
@@ -294,17 +287,10 @@ function applyPhone(profile0: Partial<StaffProfile> | undefined, owner: string) 
 }
 function editPhone() {
   if (phoneSaving.value || !profile.value) return;
-  phoneInput.value = "";
   phoneSheetOpen.value = true;
 }
-/** 手动输入提交：同后端正则 /^[0-9-]{3,20}$/ 校验 */
-async function submitPhoneInput() {
-  const phone = phoneInput.value.trim();
+async function submitPhoneInput(phone: string) {
   if (phoneSaving.value) return;
-  if (!/^[0-9-]{3,20}$/.test(phone)) {
-    uni.showToast({ title: "请输入正确的手机号或座机", icon: "none" });
-    return;
-  }
   const owner = scope;
   phoneSaving.value = true;
   try {
@@ -439,96 +425,25 @@ async function logout() {
         ></view
       ></view
     >
-<!-- 道哥 2026-09-09：楼长（含实习）也收到楼下推送，额度卡与骑手一致放开 -->
-<view
-      v-if="
-        session.role === 'fulltime-rider' ||
-        session.role === 'parttime-rider' ||
-        isManagerRole(session.role)
-      "
-      class="notify card"
-      ><view class="notify__icon"></view
-      ><text class="notify__title">接单通知</text
-      ><view class="notify__quota"
-        ><text
-          class="notify__num"
-          :class="{ 'notify__num--zero': quota === 0 }"
-          >{{ quota == null ? "—" : quota }}</text
-        ><text class="notify__unit">条</text></view
-      ><!-- +1 圆钮：一次攒一条可连点；::after 外扩命中区 --><button
-        class="notify__add"
-        :disabled="adding"
-        :aria-label="adding ? '补充中' : '补充一条通知额度'"
-        @tap="addQuota"
-      >
-        {{ adding ? "···" : "+1" }}
-      </button></view
-    ><!-- IKI3ZP 服务号引导：解析后二维码为空不显示（IKP34J 组织级）；已绑定显示状态不引导 -->
-    <view
-      v-if="gzhQrcode && gzhBound === false"
-      class="notify card gzh-guide"
-      role="button"
-      aria-label="关注服务号，新单通知不漏单"
-      @tap="showGzhQrcode"
-      ><view class="notify__icon"></view
-      ><view class="gzh-guide__text"
-        ><text class="gzh-guide__title">关注服务号 · 新单通知不漏单</text
-        ><text class="gzh-guide__sub">点开二维码，长按识别关注，无需攒额度</text></view
-      ><text class="gzh-guide__arrow">›</text></view
-    >
-    <view
-      v-else-if="gzhQrcode && gzhBound"
-      class="notify card gzh-guide gzh-guide--done"
-      ><view class="notify__icon"></view
-      ><text class="gzh-guide__title">服务号通知已开启</text></view
-    >
-    <!-- V4 夜宵经营分组（画面④）：与白天分组同款白卡行，仅月牙小标识别；
-         仅「有夜宵店（楼长资格）」渲染，配送员不渲染；三行带实时数据摘要 -->
-    <view v-if="hasNightHistory" class="menu card night-group">
-      <view class="night-group__head"><text class="night-group__title">夜宵历史与待办</text></view>
-      <view role="button" @tap="goNightPage('/pages/night/orders-tab')"><view class="menu__body"><text>历史订单与配送收尾</text></view><text class="link-chip">查看</text></view>
-      <view role="button" @tap="goNightPage('/pages/night/stock-orders')"><view class="menu__body"><text>备货进度与待收货</text></view><text class="link-chip">核对</text></view>
-      <view role="button" @tap="goNightPage('/pages/night/deposit')"><view class="menu__body"><text>押金记录</text></view><text class="link-chip">查看</text></view>
-      <view role="button" @tap="goNightPage('/pages/night/income-tab')"><view class="menu__body"><text>历史收入</text></view><text class="link-chip">查看</text></view>
-      <view role="button" @tap="goNightPage('/pages/night/inventory')"><view class="menu__body"><text>盘点审核记录与库存流水</text></view><text class="link-chip">查看</text></view>
-    </view>
-    <view v-if="hasNightStore" class="menu card night-group">
-      <view class="night-group__head">
-        <view class="night-group__moon"></view>
-        <text class="night-group__title">夜宵经营{{ nightDash?.store.buildingName ? ` · ${nightDash.store.buildingName}店` : "" }}</text>
-        <text v-if="nightDash" class="night-group__chip" :class="{ 'night-group__chip--on': nightDash.store.status === 'open' }">{{
-          nightStoreStatusText(nightDash.store.status)
-        }}</text>
-      </view>
-      <view role="button" @tap="goNightPage('/pages/night/deposit')"
-        ><view class="menu__icon night-ic-deposit"></view
-        ><view class="menu__body"
-          ><text>押金</text><text>{{ nightDepositLine }}</text></view
-        ><text class="link-chip">进入</text></view
-      >
-      <view role="button" @tap="goNightPage('/pages/night/stock')"
-        ><view class="menu__icon night-ic-stock"></view
-        ><view class="menu__body"
-          ><text>进货备货</text><text>{{ nightStockLine }}</text></view
-        ><text class="link-chip">进入</text></view
-      >
-      <view role="button" @tap="goNightPage('/pages/night/aftersales')"
-        ><view class="menu__icon night-ic-goods"></view
-        ><view class="menu__body"
-          ><text>售后处理</text><text>{{ aftersaleLine }}</text></view
-        ><text v-if="aftersalePending" class="night-group__badge">{{
-          aftersalePending > 99 ? "99+" : aftersalePending
-        }}</text></view
-      >
-      <view role="button" @tap="goNightPage('/pages/night/products')"
-        ><view class="menu__icon night-ic-goods"></view
-        ><view class="menu__body"
-          ><text>商品管理</text><text>上下架 · 停售以后台为准</text></view
-        ><text class="link-chip">进入</text></view
-      >
-      <view role="button" @tap="goNightPage('/pages/night/stock-orders')"><view class="menu__icon night-ic-stock"></view><view class="menu__body"><text>备货进度与收货</text><text>审核进度 · 核对实收数量</text></view><text class="link-chip">进入</text></view>
-      <view role="button" @tap="goNightPage('/pages/night/inventory')"><view class="menu__icon night-ic-goods"></view><view class="menu__body"><text>库存盘点与报损</text><text>申报差异 · 审核记录 · 库存流水</text></view><text class="link-chip">进入</text></view>
-    </view>
+    <NotifyQuotaCard
+      :show-quota="showQuota"
+      :quota="quota"
+      :adding="adding"
+      :gzh-qrcode="gzhQrcode"
+      :gzh-bound="gzhBound"
+      :night-mode="nightMode"
+      @add-quota="addQuota"
+      @show-gzh-qrcode="showGzhQrcode"
+    />
+    <NightBusinessGroup
+      :has-night-store="hasNightStore"
+      :has-night-history="hasNightHistory"
+      :night-dash="nightDash"
+      :night-product-count="nightProductCount"
+      :aftersale-pending="aftersalePending"
+      :night-mode="nightMode"
+      @navigate="goNightPage"
+    />
 <view class="section-title"
       ><view
         ><text class="kicker">ACCOUNT</text
@@ -592,53 +507,22 @@ async function logout() {
         ></view
       ></view
     ><!-- IK9U49：删「履约支持 09:00-22:30」底栏 --></view
-  ><!-- 修改联系电话弹层（道哥 2026-10-20）：底部弹出，一键获取本机号
-      （微信原生授权）与手动输入双通道 -->
-  <view
-    v-if="phoneSheetOpen"
-    class="phone-sheet-mask"
-    :class="{ 'profile--night': nightMode }"
-    @tap="phoneSheetOpen = false"
-    ><view class="phone-sheet" @tap.stop
-      ><view class="phone-sheet__head"
-        ><text class="phone-sheet__title">修改联系电话</text
-        ><text
-          class="phone-sheet__close"
-          role="button"
-          @tap="phoneSheetOpen = false">✕</text></view
-      ><text class="phone-sheet__current"
-        >当前：{{ profile?.phone || "未设置" }}</text
-      ><button
-        class="phone-sheet__wechat"
-        open-type="getPhoneNumber"
-        :disabled="phoneSaving"
-        @getphonenumber="onWechatPhone"
-        ><view class="phone-sheet__wechat-icon"></view
-        >一键获取本机手机号</button
-      ><view class="phone-sheet__divider"><text>或手动输入</text></view
-      ><input
-        v-model="phoneInput"
-        class="phone-sheet__input"
-        type="text"
-        maxlength="20"
-        placeholder="手机号或座机，如 138xxxx5678"
-        placeholder-class="phone-sheet__ph"
-      /><button
-        class="phone-sheet__submit"
-        :disabled="phoneSaving || !phoneInput.trim()"
-        @tap="submitPhoneInput"
-        >{{ phoneSaving ? "保存中…" : "保存" }}</button
-      ></view
-    ></view
-  >
+  >  <PhoneEditSheet
+    :visible="phoneSheetOpen"
+    :current-phone="profile?.phone"
+    :saving="phoneSaving"
+    :night-mode="nightMode"
+    @close="phoneSheetOpen = false"
+    @submit-phone="submitPhoneInput"
+    @wechat-phone="onWechatPhone"
+  />
 </template>
 <style scoped lang="scss">
 @import "../../styles/theme.scss";
 @import "../../styles/night.scss";
 
 /* CSS 变量主题化：白天默认令牌，.profile--night 仅覆写变量与表面 mixin */
-.profile,
-.phone-sheet-mask {
+.profile {
   --pf-ink: #{$ink};
   --pf-muted: #{$muted};
   --pf-sub: #667069;
@@ -672,19 +556,6 @@ async function logout() {
   --pf-ic-goods: #2563eb;
   --pf-chip-bg: rgba(24, 169, 87, 0.12);
   --pf-chip-fg: #{$primary-dark};
-  --pf-sheet-mask: rgba(6, 46, 35, 0.45);
-  --pf-sheet-bg: #fff;
-  --pf-sheet-border: none;
-  --pf-sheet-shadow: none;
-  --pf-sheet-title: #153628;
-  --pf-sheet-sub: #8a978f;
-  --pf-sheet-div: #b9c4bd;
-  --pf-sheet-div-line: #eef3ef;
-  --pf-sheet-input-bg: #fafbfa;
-  --pf-sheet-input-border: 2rpx solid #e8ece8;
-  --pf-sheet-input-fg: #{$ink};
-  --pf-sheet-submit-bg: #f0f5f1;
-  --pf-sheet-submit-fg: #0b4b36;
 }
 .profile--night {
   --pf-ink: #{$nb-text};
@@ -720,19 +591,6 @@ async function logout() {
   --pf-ic-goods: #93c5fd;
   --pf-chip-bg: rgba(255, 215, 94, 0.12);
   --pf-chip-fg: #{$nb-gold};
-  --pf-sheet-mask: rgba(0, 0, 0, 0.6);
-  --pf-sheet-bg: #{$nb-surface};
-  --pf-sheet-border: 1px solid #{$nb-border};
-  --pf-sheet-shadow: #{$nb-card-highlight}, #{$nb-shadow};
-  --pf-sheet-title: #eef4ef;
-  --pf-sheet-sub: #{$nb-text-sub};
-  --pf-sheet-div: #5d6f63;
-  --pf-sheet-div-line: rgba(255, 255, 255, 0.08);
-  --pf-sheet-input-bg: #{$nb-bg};
-  --pf-sheet-input-border: 1px solid rgba(255, 255, 255, 0.1);
-  --pf-sheet-input-fg: #eef4ef;
-  --pf-sheet-submit-bg: rgba(255, 215, 94, 0.14);
-  --pf-sheet-submit-fg: #ffd75e;
 }
 .profile.profile--night {
   @include nb-page;
@@ -760,133 +618,6 @@ async function logout() {
 .profile .link-chip {
   background: var(--pf-chip-bg);
   color: var(--pf-chip-fg);
-}
-
-/* 修改联系电话弹层（道哥 2026-10-20）：底部弹出卡片，双通道一屏完成 */
-.phone-sheet-mask {
-  position: fixed;
-  inset: 0;
-  z-index: 90;
-  background: var(--pf-sheet-mask);
-  display: flex;
-  align-items: flex-end;
-}
-.phone-sheet {
-  width: 100%;
-  background: var(--pf-sheet-bg);
-  border: var(--pf-sheet-border);
-  box-shadow: var(--pf-sheet-shadow);
-  border-radius: 34rpx 34rpx 0 0;
-  padding: 34rpx 34rpx calc(40rpx + env(safe-area-inset-bottom));
-  display: flex;
-  flex-direction: column;
-}
-.phone-sheet__head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-.phone-sheet__title {
-  font-size: 32rpx;
-  font-weight: 800;
-  color: var(--pf-sheet-title);
-}
-.phone-sheet__close {
-  padding: 8rpx;
-  font-size: 28rpx;
-  color: var(--pf-sheet-sub);
-}
-.phone-sheet__current {
-  margin-top: 10rpx;
-  font-size: 23rpx;
-  color: var(--pf-sheet-sub);
-}
-.phone-sheet__wechat {
-  margin-top: 28rpx;
-  height: 92rpx;
-  border-radius: 46rpx;
-  background: linear-gradient(135deg, #07883b, #25b95a);
-  color: #fff;
-  font-size: 30rpx;
-  font-weight: 700;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 12rpx;
-  border: none;
-  box-shadow: 0 10rpx 24rpx rgba(7, 136, 59, 0.18);
-}
-.phone-sheet__wechat::after {
-  border: none;
-}
-.phone-sheet__wechat[disabled] {
-  opacity: 0.6;
-  color: #fff;
-  background: linear-gradient(135deg, #07883b, #25b95a);
-}
-/* 纯 CSS 手机图标（对齐项目 icon 语言，不用 emoji） */
-.phone-sheet__wechat-icon {
-  width: 20rpx;
-  height: 30rpx;
-  border: 3rpx solid #fff;
-  border-radius: 6rpx;
-  position: relative;
-}
-.phone-sheet__wechat-icon::after {
-  content: "";
-  position: absolute;
-  bottom: 3rpx;
-  left: 50%;
-  width: 6rpx;
-  height: 4rpx;
-  background: #fff;
-  border-radius: 1rpx;
-  transform: translateX(-50%);
-}
-.phone-sheet__divider {
-  display: flex;
-  align-items: center;
-  gap: 18rpx;
-  margin: 30rpx 0;
-  color: var(--pf-sheet-div);
-  font-size: 22rpx;
-}
-.phone-sheet__divider::before,
-.phone-sheet__divider::after {
-  content: "";
-  flex: 1;
-  height: 1rpx;
-  background: var(--pf-sheet-div-line);
-}
-.phone-sheet__input {
-  height: 88rpx;
-  border: var(--pf-sheet-input-border);
-  border-radius: 20rpx;
-  padding: 0 28rpx;
-  font-size: 28rpx;
-  background: var(--pf-sheet-input-bg);
-  color: var(--pf-sheet-input-fg);
-}
-.phone-sheet__ph {
-  color: var(--pf-sheet-div);
-}
-.phone-sheet__submit {
-  margin-top: 24rpx;
-  height: 88rpx;
-  border-radius: 44rpx;
-  background: var(--pf-sheet-submit-bg);
-  color: var(--pf-sheet-submit-fg);
-  font-size: 30rpx;
-  font-weight: 700;
-  border: none;
-}
-.phone-sheet__submit::after {
-  border: none;
-}
-.phone-sheet__submit[disabled] {
-  opacity: 0.45;
-  color: var(--pf-sheet-submit-fg);
-  background: var(--pf-sheet-submit-bg);
 }
 .profile {
   padding-top: 42rpx;
@@ -1164,7 +895,7 @@ async function logout() {
   font-size: 22rpx;
   font-weight: 900;
 }
-/* ---------- IKDQP9 接单通知额度卡 ---------- */
+/* ---------- 楼栋销量卡 & 提示横条 ---------- */
 .notify {
   display: flex;
   align-items: center;
@@ -1172,17 +903,6 @@ async function logout() {
   margin: 0 0 22rpx;
   padding: 24rpx;
 }
-.notify__quota {
-  margin-left: auto;
-  display: flex;
-  align-items: baseline;
-  gap: 4rpx;
-}
-.notify__unit {
-  font-size: 20rpx;
-  color: var(--pf-sub);
-}
-/* 铃铛图形（CSS 绘制）：与工作台低水位条同语义 */
 .notify__icon {
   flex: 0 0 64rpx;
   width: 64rpx;
@@ -1218,45 +938,6 @@ async function logout() {
   font-weight: 800;
   color: var(--pf-ink);
 }
-.notify__num {
-  font-size: 40rpx;
-  font-weight: 900;
-  color: var(--pf-accent);
-  line-height: 1;
-}
-.notify__num--zero {
-  color: $danger;
-}
-.notify__add {
-  position: relative;
-  min-height: 60rpx;
-  width: 88rpx;
-  margin: 0;
-  padding: 0;
-  border-radius: 999rpx;
-  background: var(--pf-add-bg);
-  color: var(--pf-add-fg);
-  font-size: 26rpx;
-  font-weight: 900;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  box-shadow: 0 6rpx 16rpx rgba(7, 136, 59, 0.25);
-  transition: transform 0.12s ease;
-}
-/* 触控外扩（counter 同款）：60rpx 视觉 + 88rpx 命中 */
-.notify__add::after {
-  content: "";
-  position: absolute;
-  inset: -14rpx;
-}
-.notify__add:active {
-  transform: scale(0.9);
-  opacity: 0.85;
-}
-.notify__add[disabled] {
-  opacity: 0.6;
-}
 .gmv-icon {
   background: var(--pf-gmv-icon-bg);
 }
@@ -1283,145 +964,5 @@ async function logout() {
 .gmv-nums__unit {
   font-size: 20rpx;
   color: var(--pf-dim);
-}
-/* IKI3ZP 服务号引导：未绑定引导扫码（点击预览二维码长按识别），已绑定显示完成态 */
-.gzh-guide {
-  cursor: pointer;
-}
-.gzh-guide__text {
-  flex: 1;
-  min-width: 0;
-}
-.gzh-guide__title {
-  display: block;
-  font-size: 26rpx;
-  font-weight: 800;
-  color: var(--pf-ink);
-}
-.gzh-guide__sub {
-  display: block;
-  font-size: 21rpx;
-  color: var(--pf-sub);
-  margin-top: 6rpx;
-}
-.gzh-guide__arrow {
-  font-size: 40rpx;
-  color: var(--pf-dim);
-}
-.gzh-guide--done .gzh-guide__title {
-  color: var(--pf-accent);
-}
-
-/* ========== V4 夜宵经营分组（画面④）：白天同款白卡行，仅月牙小标识别 ========== */
-.night-group__head {
-  display: flex;
-  align-items: center;
-  gap: 14rpx;
-  min-height: 88rpx;
-  border-bottom: var(--pf-line);
-}
-/* 月牙：金黄亮面 + 卡面缺口（CSS 圆缺法） */
-.night-group__moon {
-  flex: none;
-  width: 34rpx;
-  height: 34rpx;
-  border-radius: 50%;
-  background: linear-gradient(135deg, #ffd75e, #f5b81e);
-  position: relative;
-}
-.night-group__moon:after {
-  content: "";
-  position: absolute;
-  right: -3rpx;
-  top: -4rpx;
-  width: 26rpx;
-  height: 26rpx;
-  border-radius: 50%;
-  background: var(--pf-moon-cut);
-}
-.night-group__title {
-  flex: 1;
-  font-size: 27rpx;
-  font-weight: 900;
-  color: var(--pf-ink);
-}
-.night-group__chip {
-  flex: none;
-  font-size: 20rpx;
-  font-weight: 800;
-  background: #fff2d8;
-  color: #b07800;
-  border-radius: 999rpx;
-  padding: 6rpx 16rpx;
-}
-/* IKXW9K：售后待处理角标（红泡，压在分组行右缘） */
-.night-group__badge {
-  flex: none;
-  min-width: 34rpx;
-  height: 34rpx;
-  padding: 0 10rpx;
-  border-radius: 999rpx;
-  background: #e34d3f;
-  color: #fff;
-  font-size: 20rpx;
-  font-weight: 700;
-  line-height: 34rpx;
-  text-align: center;
-}
-.night-group__chip--on {
-  background: #ffd75e;
-  color: #6b4a00;
-}
-/* 分组行图标（复用 menu__icon 底 + CSS 字形）：押金 ¥ 金 / 备货 袋 绿 / 商品 列表 蓝 */
-.night-ic-deposit:before {
-  content: "¥";
-  position: absolute;
-  inset: 0;
-  display: grid;
-  place-items: center;
-  font-size: 30rpx;
-  font-weight: 900;
-  color: var(--pf-ic-deposit);
-}
-.night-ic-stock {
-  overflow: hidden;
-}
-.night-ic-stock:before {
-  content: "";
-  position: absolute;
-  left: 17rpx;
-  right: 17rpx;
-  top: 20rpx;
-  bottom: 12rpx;
-  border: 4rpx solid var(--pf-ic-stock);
-  border-radius: 8rpx;
-}
-.night-ic-stock:after {
-  content: "";
-  position: absolute;
-  left: 24rpx;
-  right: 24rpx;
-  top: 8rpx;
-  height: 14rpx;
-  border: 4rpx solid var(--pf-ic-stock);
-  border-bottom: none;
-  border-radius: 10rpx 10rpx 0 0;
-}
-.night-ic-goods:before,
-.night-ic-goods:after {
-  content: "";
-  position: absolute;
-  height: 4rpx;
-  left: 14rpx;
-  right: 14rpx;
-  border-radius: 2rpx;
-  background: var(--pf-ic-goods);
-}
-.night-ic-goods:before {
-  top: 18rpx;
-  box-shadow: 0 11rpx 0 var(--pf-ic-goods);
-}
-.night-ic-goods:after {
-  top: 40rpx;
 }
 </style>

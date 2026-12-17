@@ -4,7 +4,7 @@ import { APP_NAME as appName } from "../../config/app";
 import { isManagerRole } from "../../types";
 import { onPullDownRefresh, onShow } from "@dcloudio/uni-app";
 import { api } from "../../api";
-import { getStaffToken, isRetryable, setStaffToken, staffTokenRef } from "../../api/request";
+import { getStaffToken, isRetryable, staffTokenRef } from "../../api/request";
 import { useSessionStore, isBindRequired } from "../../stores/session";
 import { fenToYuan } from "../../utils/money";
 import { quickAction, type QuickAction } from "../../utils/task-actions";
@@ -18,11 +18,15 @@ import {
 } from "../../utils/notifyQuota";
 /* 工作台入口：仅已绑定夜宵店的正式楼长可手动切换，选择优先于时段默认值。 */
 import WorkspaceSwitch from "../../components/WorkspaceSwitch.vue";
+import GuestGuideView from "./components/GuestGuideView.vue";
+import NotifyGuideSheet from "./components/NotifyGuideSheet.vue";
+// #ifdef H5
+import H5DevLoginCard from "./components/H5DevLoginCard.vue";
+// #endif
 import { canManageNightStore, currentBizContext, dayTabGuard } from "../../utils/nightMode";
 import type {
   Dashboard,
   Shift,
-  StaffRole,
   Task,
 } from "../../types";
 
@@ -206,31 +210,6 @@ getStaffToken();
 const isLogged = computed(() => !!staffTokenRef.value);
 // #ifdef H5
 const h5Development = import.meta.env.DEV;
-/** H5 联调入口（小程序不包含此代码）；夜宵使用本机独立预览的动态会话。 */
-const H5_TEST_ACCOUNTS = {
-  rider: { token: import.meta.env.DEV ? import.meta.env.VITE_H5_RIDER_TOKEN || "" : "", label: "骑手·王99（湖工大）" },
-  manager: { token: import.meta.env.DEV ? import.meta.env.VITE_H5_MANAGER_TOKEN || "" : "", label: "楼长·TS001（北区18栋）" },
-};
-function h5TestLogin(key: keyof typeof H5_TEST_ACCOUNTS | "night") {
-  if (!import.meta.env.DEV) return;
-  if (key === "night") {
-    // 5188 仍连共享测试 API；夜宵新功能使用5192的独立 schema，不能混用令牌。
-    const preview = new URL("/__night-preview/start", window.location.href);
-    preview.port = "5192";
-    window.location.assign(preview.href);
-    return;
-  }
-  const acc = H5_TEST_ACCOUNTS[key];
-  if (!acc.token) {
-    uni.showToast({ title: "请先配置本机 H5 测试账号", icon: "none" });
-    return;
-  }
-  const role: StaffRole = key === "rider" ? "fulltime-rider" : "intern-building-manager";
-  setStaffToken(acc.token);
-  uni.setStorageSync("staffTokenRole", role);
-  uni.setStorageSync("staffRole", role);
-  uni.reLaunch({ url: "/pages/index/index" });
-}
 // #endif
 </script>
 
@@ -280,61 +259,10 @@ function h5TestLogin(key: keyof typeof H5_TEST_ACCOUNTS | "night") {
     <!-- H5 测试登录空态（仅 H5 产物存在）：未登录时一键注入测试账号，
          免真机微信登录流程；小程序无此代码 -->
     <!-- #ifdef H5 -->
-    <template v-else-if="!isLogged && h5Development">
-      <view class="card h5-login">
-        <text class="h5-login__title">H5 联调登录</text>
-        <text class="h5-login__desc">选择测试账号（仅测试环境）</text>
-        <button class="h5-login__btn" @tap="h5TestLogin('rider')">骑手 · 王99（湖工大）</button>
-        <button class="h5-login__btn h5-login__btn--mgr" @tap="h5TestLogin('manager')">楼长 · TS001（北区18栋）</button>
-        <button class="h5-login__btn h5-login__btn--night" @tap="h5TestLogin('night')">夜宵楼长 · 方福宁（西区9栋）</button>
-      </view>
-    </template>
+    <H5DevLoginCard v-else-if="!isLogged && h5Development" />
     <!-- #endif -->
     <!-- 访客引导态（IKC4IN 审核整改）：先浏览平台介绍，登录由用户自主点击 -->
-    <template v-else-if="guest">
-      <view class="card guest__hero">
-        <text class="guest__brand">{{ appName }}</text>
-        <text class="guest__title">校园寝售 · 配送工作台</text>
-        <text class="guest__desc"
-          >零食饮料寝室直达的校园电商平台。本端为履约工作人员（配送员/楼长）专用工作台，员工工号绑定后即可上岗接单。</text
-        >
-      </view>
-      <view class="card guest__feats"
-        ><text class="guest__head">平台功能一览</text>
-        <view class="guest__feat"
-          ><text class="guest__no">01</text
-          ><view
-            ><text class="guest__ft">工作台 · 任务看板</text
-            ><text class="guest__fd"
-              >待处理任务按时效排序，行内一键接单、开始配送、确认送达</text
-            ></view
-          ></view
-        >
-        <view class="guest__feat"
-          ><text class="guest__no">02</text
-          ><view
-            ><text class="guest__ft">两段接力配送</text
-            ><text class="guest__fd"
-              >配送员仓到楼、楼长楼到寝，拍照交接全程留痕</text
-            ></view
-          ></view
-        >
-        <view class="guest__feat"
-          ><text class="guest__no">03</text
-          ><view
-            ><text class="guest__ft">收入与绩效</text
-            ><text class="guest__fd"
-              >每单佣金、准时率与月度结算，清晰可查</text
-            ></view
-          ></view
-        ></view
-      >
-      <button class="guest__login" @tap="goLogin">员工登录</button>
-      <text class="guest__tip"
-        >仅限合作品牌在职员工使用 ·
-        登录为微信静默授权，首次使用填写工号与姓名绑定</text
-      >
-    </template>
+    <GuestGuideView v-else-if="guest" :app-name="appName" @login="goLogin" />
 
     <template v-else-if="data">
       <view class="hero">
@@ -470,69 +398,16 @@ function h5TestLogin(key: keyof typeof H5_TEST_ACCOUNTS | "night") {
       </template>
     </template>
 
-    <!-- IKDQP9 上岗引导半屏：骑手首次切「接单中」弹一次（storage 标记）。
-         三轮视觉（道哥 2026-09-07）：回退 0fec881 认可的骨架（左对齐+授权
-         示意卡），内容精简——示意卡只留头部与复选框教学行，去「取消/允许」
-         按钮与长文案；CSS 铃铛图形废弃（真机渲染崩） -->
-    <view v-if="guideVisible" class="notify-guide">
-      <view class="notify-guide__mask" @tap="dismissGuide"></view>
-      <view class="notify-guide__panel">
-        <text class="notify-guide__title">新单微信秒通知</text>
-        <text class="notify-guide__desc"
-          >不用盯着小程序，出了单微信直接提醒你</text
-        >
-        <view class="notify-guide__actions">
-          <button class="notify-guide__btn" @tap="dismissGuide">暂不</button>
-          <button
-            class="notify-guide__btn notify-guide__btn--primary"
-            :disabled="guideOpening"
-            @tap="openGuideNotify"
-          >
-            {{ guideOpening ? "开启中…" : "开启通知" }}
-          </button>
-        </view>
-      </view>
-    </view>
+    <NotifyGuideSheet
+      :visible="guideVisible"
+      :opening="guideOpening"
+      @dismiss="dismissGuide"
+      @confirm="openGuideNotify"
+    />
   </view>
 </template>
 
 <style scoped lang="scss">
-/* H5 联调登录卡（仅 H5 产物） */
-.h5-login {
-  display: flex;
-  flex-direction: column;
-  gap: 16rpx;
-  padding: 40rpx;
-  margin-top: 30vh;
-}
-.h5-login__title {
-  font-size: 34rpx;
-  font-weight: 900;
-  color: #10251c;
-}
-.h5-login__desc {
-  font-size: 22rpx;
-  color: #617168;
-}
-.h5-login__btn {
-  margin: 0;
-  min-height: 84rpx;
-  border-radius: 28rpx;
-  background: #073f2d;
-  color: #fff;
-  font-size: 28rpx;
-  font-weight: 800;
-  line-height: 84rpx;
-}
-.h5-login__btn--mgr {
-  background: #e5f8eb;
-  color: #073f2d;
-}
-.h5-login__btn--night {
-  background: #ffd75e;
-  color: #302400;
-}
-
 @import "../../styles/theme.scss";
 .home {
   /* IKA57R：微信 env(safe-area-inset-top) 在 page 级常取 0，用平台注入的
@@ -822,83 +697,6 @@ function h5TestLogin(key: keyof typeof H5_TEST_ACCOUNTS | "night") {
 .quick-btn[disabled] {
   opacity: 0.6;
 }
-/* 访客引导态（IKC4IN）：品牌介绍 + 功能一览 + 自主登录入口 */
-.guest__hero,
-.guest__feats {
-  padding: 34rpx;
-  margin-bottom: 20rpx;
-}
-.guest__brand {
-  display: block;
-  font-size: 20rpx;
-  font-weight: 800;
-  letter-spacing: 2rpx;
-  color: $primary;
-}
-.guest__title {
-  display: block;
-  font-size: 40rpx;
-  font-weight: 900;
-  color: $ink;
-  margin-top: 10rpx;
-}
-.guest__desc,
-.guest__fd {
-  display: block;
-  font-size: 22rpx;
-  line-height: 1.7;
-  color: $muted;
-}
-.guest__desc {
-  margin-top: 12rpx;
-}
-.guest__head {
-  display: block;
-  font-size: 26rpx;
-  font-weight: 900;
-  color: $ink;
-  margin-bottom: 18rpx;
-}
-.guest__feat {
-  display: flex;
-  gap: 18rpx;
-  align-items: flex-start;
-  padding: 14rpx 0;
-}
-.guest__no {
-  font-size: 26rpx;
-  font-weight: 900;
-  color: $primary;
-  opacity: 0.55;
-}
-.guest__ft {
-  display: block;
-  font-size: 25rpx;
-  font-weight: 800;
-  color: $ink;
-}
-.guest__fd {
-  margin-top: 4rpx;
-}
-.guest__login {
-  min-height: 88rpx;
-  margin: 6rpx 0 16rpx;
-  border-radius: 999rpx;
-  background: $primary-dark;
-  color: $lime;
-  font-size: 28rpx;
-  font-weight: 900;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-.guest__tip {
-  display: block;
-  text-align: center;
-  font-size: 19rpx;
-  color: $muted;
-  padding-bottom: 30rpx;
-}
 /* 首屏骨架（IK9VF8）：shimmer 与 tasks/income 同款 */
 .home-skeleton__hero,
 .home-skeleton__stats,
@@ -980,79 +778,6 @@ function h5TestLogin(key: keyof typeof H5_TEST_ACCOUNTS | "night") {
 @keyframes notify-drop {
   from {
     transform: translateY(-14rpx);
-    opacity: 0;
-  }
-}
-/* 上岗引导半屏：mask + 底部圆角面板（同 input-dialog 层级口径），240ms 上滑 */
-.notify-guide {
-  position: fixed;
-  inset: 0;
-  z-index: 1001;
-  display: flex;
-  flex-direction: column;
-  justify-content: flex-end;
-}
-.notify-guide__mask {
-  position: absolute;
-  inset: 0;
-  background: rgba(10, 30, 18, 0.55);
-  animation: notify-fade 0.2s;
-}
-.notify-guide__panel {
-  position: relative;
-  margin-top: auto;
-  background: #fff;
-  border-radius: 36rpx 36rpx 0 0;
-  padding: 48rpx 40rpx calc(36rpx + env(safe-area-inset-bottom));
-  display: flex;
-  flex-direction: column;
-  animation: guide-panel-up 0.26s cubic-bezier(0.22, 1, 0.36, 1);
-}
-@keyframes guide-panel-up {
-  from {
-    transform: translateY(24%);
-    opacity: 0.6;
-  }
-}
-.notify-guide__title {
-  font-size: 38rpx;
-  font-weight: 900;
-  color: $ink;
-}
-.notify-guide__desc {
-  margin-top: 12rpx;
-  font-size: 26rpx;
-  color: #667069;
-}
-.notify-guide__actions {
-  display: flex;
-  gap: 18rpx;
-  width: 100%;
-  margin-top: 34rpx;
-}
-.notify-guide__btn {
-  flex: 1;
-  min-height: 96rpx;
-  margin: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 999rpx;
-  background: $paper;
-  color: $ink;
-  font-size: 30rpx;
-  font-weight: 700;
-}
-.notify-guide__btn--primary {
-  background: $primary-dark;
-  color: $lime;
-  font-weight: 900;
-}
-.notify-guide__btn--primary[disabled] {
-  opacity: 0.6;
-}
-@keyframes notify-fade {
-  from {
     opacity: 0;
   }
 }
