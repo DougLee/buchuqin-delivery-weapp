@@ -668,21 +668,7 @@ function h5TestLogin(key: keyof typeof H5_TEST_ACCOUNTS | "night") {
   opacity: 0.72;
 }
 .retry {
-  text-align: center;
   padding: 90rpx 30rpx;
-}
-.retry__title,
-.retry__sub {
-  display: block;
-}
-.retry__title {
-  font-weight: 900;
-  color: $primary-dark;
-}
-.retry__sub {
-  font-size: 21rpx;
-  color: $muted;
-  margin-top: 8rpx;
 }
 .hero__metric {
   gap: 18rpx;
@@ -799,28 +785,6 @@ function h5TestLogin(key: keyof typeof H5_TEST_ACCOUNTS | "night") {
   display: block;
   font-size: 34rpx;
   font-weight: 900;
-}
-/* IKRMQF：楼栋性别徽标——男寝蓝/女寝粉，mixed 不显示 */
-.gender-tag {
-  display: inline-block;
-  margin-left: 8rpx;
-  padding: 2rpx 12rpx;
-  border-radius: 8rpx;
-  font-size: 20rpx;
-  font-weight: 700;
-  vertical-align: middle;
-}
-.gender-tag--male {
-  background: #e8f1fd;
-  color: #2563eb;
-}
-.gender-tag--female {
-  background: #fdeef3;
-  color: #db2777;
-}
-.gender-tag--mixed {
-  background: #eef1ef;
-  color: #667069;
 }
 .task__meta {
   gap: 14rpx;
@@ -941,7 +905,7 @@ function h5TestLogin(key: keyof typeof H5_TEST_ACCOUNTS | "night") {
 .home-skeleton__task {
   border-radius: 36rpx;
   background: linear-gradient(90deg, #edf2ed, #fff, #edf2ed);
-  animation: home-pulse 1.2s infinite;
+  animation: shimmer-pulse 1.2s infinite;
 }
 .home-skeleton__hero {
   height: 240rpx;
@@ -953,11 +917,6 @@ function h5TestLogin(key: keyof typeof H5_TEST_ACCOUNTS | "night") {
 .home-skeleton__task {
   height: 240rpx;
   margin-top: 20rpx;
-}
-@keyframes home-pulse {
-  50% {
-    opacity: 0.55;
-  }
 }
 /* ---------- IKDQP9 订阅消息通知交互层 ---------- */
 /* 低水位提示条：橙系警示，整条可点（触控 ≥88rpx），200ms 滑入 */

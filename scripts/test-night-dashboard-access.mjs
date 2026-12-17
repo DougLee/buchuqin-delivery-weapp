@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 
 const read = path => readFileSync(new URL("../src/" + path, import.meta.url), "utf8");
 const compile = code => ts.transpileModule(code, {
@@ -35,10 +35,14 @@ function fixture(name, legacy = false, saveThreshold) {
     requests.push(next);
     return next.promise;
   };
-  const scope = {};
+  const scope = {}, pagination = {}, confirmMod = {}, countdown = {};
+  const vueMod = { computed, ref, watch, onUnmounted: fn => { hooks.unmount = fn; } };
   vm.runInNewContext(compile(read("utils/workspaceScope.ts")), { exports: scope, uni });
+  vm.runInNewContext(compile(read("utils/pagination.ts")), { exports: pagination });
+  vm.runInNewContext(compile(read("utils/confirm.ts")), { exports: confirmMod, uni });
+  vm.runInNewContext(compile(read("composables/useCountdown.ts")), { exports: countdown, require: id => id === "vue" ? vueMod : {}, Date, setInterval: () => 1, clearInterval() {} });
   const deps = {
-    vue: { computed, ref, onUnmounted: fn => { hooks.unmount = fn; } },
+    vue: vueMod,
     "@dcloudio/uni-app": { onShow: fn => { hooks.show = fn; }, onHide: fn => { hooks.hide = fn; },
       onPullDownRefresh: fn => { hooks.pull = fn; } },
     "../../api": { api: { nightDashboard: request, nightIncome: request, nightProducts: () => products.promise,
@@ -46,6 +50,9 @@ function fixture(name, legacy = false, saveThreshold) {
       profile: async () => ({}), nightOrders: async () => ({ items: [] }), nightOpen: async () => { openCalls++; } } },
     "../../stores/session": { useSessionStore: () => ({ ensure: async () => {} }), isBindRequired: () => false },
     "../../utils/workspaceScope": scope,
+    "../../utils/pagination": pagination,
+    "../../utils/confirm": confirmMod,
+    "../../composables/useCountdown": countdown,
     "../../utils/nightMode": { currentBizContext: () => ctx, ensureNightCampus: async () => !!ctx?.hasNightStore,
       nightHistoryContext: async () => ctx, nightTabGuard() {}, canManageNightStore: c => !!c?.hasNightStore,
       canViewNightHistory: c => !!c?.hasNightStore },

@@ -5,11 +5,13 @@ import {
   emptyOrderGroups, forgetOrderGroups, nightOrderSections, nightOrderStatuses, orderPageSize,
   rememberOrderGroups, takeOrderGroups, type NightOrderSection, type OrderSection,
 } from "../../utils/nightOrderGroups";
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, onMounted, onUnmounted, ref } from "vue";
 import { onHide, onPullDownRefresh, onReachBottom, onShow } from "@dcloudio/uni-app";
 import { api } from "../../api";
 import { useSessionStore, isBindRequired } from "../../stores/session";
-import { fenToYuan } from "../../utils/money";
+import { useOrderCountdowns } from "../../composables/useCountdown";
+import { mergeById } from "../../utils/pagination";
+import DayTaskCard from "../../components/DayTaskCard.vue";
 import NightTabBar from "../../components/NightTabBar.vue";
 import type { NightOrder } from "../../types";
 
@@ -254,8 +256,7 @@ onReachBottom(async () => {
 function appendPage<T extends { id: string }>(
   group: { items: T[]; total: number | null; page: number }, result: { items: T[]; total: number }, page: number,
 ) {
-  const seen = new Set(group.items.map(item => item.id));
-  group.items.push(...result.items.filter(item => !seen.has(item.id)));
+  group.items = mergeById(group.items, result.items);
   group.total = result.total;
   group.page = page;
 }
@@ -292,58 +293,23 @@ const openNightOrder = (id: string) =>
 const openDayTask = (id: string) =>
   uni.navigateTo({ url: `/pages/task/detail?id=${id}` });
 
-/** 商品摘要：名称×件数拼接，最多两项 */
-function itemsLine(o: NightOrder): string {
-  const lines = o.items
-    .slice(0, 2)
-    .map((i) => `${i.name}×${i.quantity}`)
-    .join(" · ");
-  const rest = o.items.length - 2;
-  return rest > 0 ? `${lines} 等 ${o.items.length} 件` : lines;
+function nightActionLabel(o: NightOrder): string | undefined {
+  if (o.status === "pending-accept")
+    return accepting.value === o.id ? "接单中…" : "接 单";
+  if (o.status === "delivering") return "送达上传凭证";
+  return undefined;
+}
+function onNightCardAction(o: NightOrder) {
+  if (o.status === "pending-accept") void accept(o);
+  else if (o.status === "delivering") openNightOrder(o.id);
 }
 
 /* ---------- 接单倒计时（沿用 M2）：仅当前列表存在待接单且带 timeoutAt 时启用计时 ---------- */
-const nowTick = ref(Date.now());
 const pageVisible = ref(false);
-let tickTimer: ReturnType<typeof setInterval> | undefined;
-const hasActiveCountdown = computed(() =>
-  currentList.value.some(
-    (o) => o.status === "pending-accept" && Boolean(o.timeoutAt),
-  ),
+const { countdownById, sync: syncTick, stop: stopTick } = useOrderCountdowns(
+  currentList,
+  pageVisible,
 );
-function startTick() {
-  nowTick.value = Date.now();
-  if (!tickTimer)
-    tickTimer = setInterval(() => (nowTick.value = Date.now()), 1000);
-}
-function stopTick() {
-  if (tickTimer) clearInterval(tickTimer);
-  tickTimer = undefined;
-}
-function syncTick() {
-  if (pageVisible.value && hasActiveCountdown.value) startTick();
-  else stopTick();
-}
-watch([pageVisible, hasActiveCountdown], syncTick);
-/** 按订单 id 统一计算一次倒计时：返回 MM:SS（超时返回「已超时」；无 timeoutAt 不入表） */
-const countdownById = computed<Record<string, string>>(() => {
-  if (!hasActiveCountdown.value) return {};
-  const now = nowTick.value;
-  const map: Record<string, string> = {};
-  for (const o of currentList.value) {
-    if (o.status !== "pending-accept" || !o.timeoutAt) continue;
-    const rest = new Date(o.timeoutAt).getTime() - now;
-    if (Number.isNaN(rest)) continue;
-    if (rest <= 0) {
-      map[o.id] = "已超时";
-    } else {
-      const m = Math.floor(rest / 60000);
-      const s = Math.floor((rest % 60000) / 1000);
-      map[o.id] = `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
-    }
-  }
-  return map;
-});
 
 onShow(() => {
   visible = true;
@@ -420,135 +386,36 @@ onUnmounted(() => {
       ><text class="empty__sub">{{ emptyText.sub }}</text></view
     >
     <template v-else>
-      <!-- 白天未完单卡（白天任务页卡骨架原样复刻，数据=Task）：
-           继续配送 → 任务详情走既有流程 -->
+      <!-- 白天未完单卡（复用 DayTaskCard）：继续配送 → 任务详情走既有流程 -->
       <template v-if="active === 'day'">
-        <view
+        <DayTaskCard
           v-for="(task, index) in dayTasks"
           :key="task.id"
-          class="task card"
-          role="button"
-          @tap="openDayTask(task.id)"
-        >
-          <view class="task__top"
-            ><view class="sequence">{{
-              String(index + 1).padStart(2, "0")
-            }}</view
-            ><view class="head"
-              ><text class="package">{{ task.orderNo }}</text
-              ><text class="status">{{ task.statusText }}</text></view
-            ></view
-          >
-          <view class="route-row"
-            ><view class="pin"><view></view></view
-            ><view class="route"
-              ><view class="route__leg"
-                ><text class="route__tag route__tag--to">送</text
-                ><text class="address"
-                  >{{ task.building }} · {{ task.floor }} 楼 · {{ task.room }}</text
-                ></view
-              ><view class="route__leg"
-                ><text class="route__tag">取</text
-                ><text class="warehouse">{{ task.warehouse }}</text></view
-              ></view
-            ></view
-          >
-          <view class="meta"
-            ><view
-              ><text>货量</text
-              ><strong>{{ task.itemCount }} 件 / {{ task.weight }}kg</strong></view
-            ><view
-              ><text>模式</text><strong>{{ task.modeText }}</strong></view
-            ><view
-              ><text>预计收入</text
-              ><strong class="money"
-                >¥{{ fenToYuan(task.commission) }}</strong
-              ></view
-            ></view
-          >
-          <view v-if="task.rider" class="rider-row"
-            ><text>配送员</text><strong>{{ task.rider.name }}</strong></view
-          >
-          <view class="footer"
-            ><button class="grab-btn" @tap.stop="openDayTask(task.id)">
-              继续配送
-            </button></view
-          >
-        </view>
+          theme="night"
+          :index="index"
+          :task="task"
+          :show-gender="false"
+          action-label="继续配送"
+          @open="openDayTask(task.id)"
+          @action="openDayTask(task.id)"
+        />
       </template>
 
-      <!-- 夜宵单卡（白天任务页卡骨架同构）：sequence/task__top/route-row
-           （送=地址联系人 · 货=商品摘要）/meta 三列金额/footer 倒计时+金黄按钮 -->
+      <!-- 夜宵单卡（复用 DayTaskCard 同构）：送=地址联系人 · 货=商品摘要 / 倒计时 + 金黄按钮 -->
       <template v-else>
-        <view
+        <DayTaskCard
           v-for="(o, index) in currentList"
           :key="o.id"
-          class="task card"
-          role="button"
-          @tap="openNightOrder(o.id)"
-        >
-          <view class="task__top"
-            ><view class="sequence">{{
-              String(index + 1).padStart(2, "0")
-            }}</view
-            ><view class="head"
-              ><text class="package">{{ o.orderNo }}</text
-              ><text class="status">{{ o.statusText }}</text></view
-            ></view
-          >
-          <view class="route-row"
-            ><view class="pin"><view></view></view
-            ><view class="route"
-              ><view class="route__leg"
-                ><text class="route__tag route__tag--to">送</text
-                ><text class="address"
-                  >{{ o.address.buildingName }} {{ o.address.room }} ·
-                  {{ o.address.contactName }} {{ o.address.phone }}</text
-                ></view
-              ><view class="route__leg"
-                ><text class="route__tag">货</text
-                ><text class="warehouse">{{ itemsLine(o) }}</text></view
-              ></view
-            ></view
-          >
-          <view class="meta"
-            ><view
-              ><text>商品款</text
-              ><strong>¥{{ fenToYuan(o.productAmount) }}</strong></view
-            ><view
-              ><text>配送费</text
-              ><strong>¥{{ fenToYuan(o.deliveryFee) }}</strong></view
-            ><view
-              ><text>应付</text
-              ><strong class="money">¥{{ fenToYuan(o.payableAmount) }}</strong></view
-            ></view
-          >
-          <!-- footer（白天同构每卡必有）：接单倒计时徽章（左）+ 金黄操作钮（右），
-               无操作态显 link-chip（对齐白天「查看任务」节奏） -->
-          <view class="footer"
-            ><text
-              v-if="countdownById[o.id]"
-              class="cd"
-              :class="{ 'cd--timeout': countdownById[o.id] === '已超时' }"
-              >{{
-                countdownById[o.id] === "已超时" ? "接单已超时" : `剩余 ${countdownById[o.id]}`
-              }}</text
-            ><button
-              v-if="o.status === 'pending-accept'"
-              class="grab-btn"
-              :disabled="accepting === o.id"
-              @tap.stop="accept(o)"
-            >
-              {{ accepting === o.id ? "接单中…" : "接 单" }}
-            </button><button
-              v-else-if="o.status === 'delivering'"
-              class="grab-btn"
-              @tap.stop="openNightOrder(o.id)"
-            >
-              送达上传凭证
-            </button><text v-else class="link-chip">查看详情</text></view
-          >
-        </view>
+          theme="night"
+          :index="index"
+          :order="o"
+          :countdown="countdownById[o.id]"
+          :action-label="nightActionLabel(o)"
+          :action-disabled="o.status === 'pending-accept' && accepting === o.id"
+          fallback-link-label="查看详情"
+          @open="openNightOrder(o.id)"
+          @action="onNightCardAction(o)"
+        />
         <!-- 分页脚标（白天 list-foot 同构）：已完成段上拉加载 -->
         <view
           v-if="currentCount < currentTotal"
@@ -655,206 +522,6 @@ onUnmounted(() => {
   color: $nb-gold-ink;
   font-weight: 800;
 }
-/* 订单卡（白天 task card 同构） */
-.task {
-  padding: 0;
-  margin-bottom: 22rpx;
-  overflow: hidden;
-}
-.task:active {
-  background: #1a241d;
-}
-.task__top {
-  display: grid;
-  grid-template-columns: 80rpx 1fr;
-  align-items: center;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
-}
-.sequence {
-  height: 78rpx;
-  background: #1a241d;
-  color: $nb-gold;
-  font-size: 28rpx;
-  font-weight: 900;
-  display: grid;
-  place-items: center;
-}
-.head {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 0 24rpx;
-}
-.package {
-  font-size: 22rpx;
-  color: $nb-text-sub;
-  font-weight: 700;
-}
-.tasks-page .status {
-  background: rgba(74, 222, 128, 0.1);
-  color: $nb-success;
-}
-.route-row {
-  display: flex;
-  gap: 20rpx;
-  align-items: center;
-  padding: 28rpx;
-}
-.pin {
-  width: 64rpx;
-  height: 64rpx;
-  border-radius: 20rpx;
-  background: rgba(255, 255, 255, 0.05);
-  display: grid;
-  place-items: center;
-}
-.pin view {
-  width: 20rpx;
-  height: 20rpx;
-  border: 6rpx solid $nb-gold;
-  border-radius: 50%;
-  position: relative;
-}
-.pin view:after {
-  content: "";
-  position: absolute;
-  bottom: -13rpx;
-  left: 2rpx;
-  border: 5rpx solid transparent;
-  border-top-color: $nb-gold;
-}
-.route {
-  min-width: 0;
-}
-.route__leg {
-  display: flex;
-  align-items: center;
-  gap: 12rpx;
-  min-width: 0;
-}
-.route__leg + .route__leg {
-  margin-top: 8rpx;
-}
-.route__tag {
-  flex: 0 0 auto;
-  font-size: 20rpx;
-  font-weight: 800;
-  color: $nb-text-sub;
-  background: rgba(255, 255, 255, 0.05);
-  border-radius: 10rpx;
-  padding: 2rpx 12rpx;
-}
-.route__tag--to {
-  color: $nb-gold-ink;
-  background: $nb-gold;
-}
-.address,
-.warehouse {
-  display: block;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.address {
-  font-size: 32rpx;
-  font-weight: 900;
-}
-.warehouse {
-  font-size: 21rpx;
-  color: $nb-text-sub;
-}
-/* meta 三列（白天同构）：深色内衬条 */
-.meta {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  margin: 0 28rpx;
-  padding: 20rpx 0;
-  background: rgba(255, 255, 255, 0.04);
-  border-radius: 20rpx;
-}
-.meta view {
-  text-align: center;
-}
-.meta view + view {
-  border-left: 1px solid rgba(255, 255, 255, 0.06);
-}
-.meta text,
-.meta strong {
-  display: block;
-}
-.meta text {
-  font-size: 20rpx;
-  color: $nb-text-sub;
-}
-.meta strong {
-  font-size: 22rpx;
-  margin-top: 3rpx;
-}
-.meta .money {
-  color: $nb-gold;
-  font-size: 26rpx;
-}
-/* 配送员一行（白天未完单交接场景，白天同构） */
-.rider-row {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin: 16rpx 28rpx 0;
-  padding: 14rpx 20rpx;
-  background: rgba(255, 255, 255, 0.04);
-  border-radius: 16rpx;
-}
-.rider-row text {
-  font-size: 20rpx;
-  color: $nb-text-sub;
-}
-.rider-row strong {
-  font-size: 22rpx;
-  color: $nb-text;
-}
-/* footer（白天同构）：左侧倒计时徽章 + 右侧金黄操作钮 */
-.footer {
-  display: flex;
-  justify-content: flex-end;
-  align-items: center;
-  gap: 14rpx;
-  padding: 22rpx 28rpx;
-}
-/* 接单倒计时徽章：金黄弱底，超时转橙红 */
-.cd {
-  margin-right: auto;
-  font-size: 21rpx;
-  font-weight: 800;
-  color: $nb-warn;
-  background: rgba(251, 191, 36, 0.1);
-  border-radius: 14rpx;
-  padding: 7rpx 16rpx;
-  font-variant-numeric: tabular-nums;
-}
-.cd--timeout {
-  color: $nb-danger;
-  background: rgba(248, 113, 113, 0.1);
-}
-/* 金黄操作钮（白天 grab-btn 同构，夜宵金黄 CTA） */
-.grab-btn {
-  min-height: 44px;
-  margin: 0;
-  padding: 0 36rpx;
-  border-radius: 999rpx;
-  background: $nb-cta-gradient;
-  color: $nb-gold-ink;
-  font-size: 24rpx;
-  font-weight: 900;
-  display: flex;
-  align-items: center;
-}
-.grab-btn[disabled] {
-  opacity: 0.6;
-}
-.tasks-page .link-chip {
-  background: rgba(255, 215, 94, 0.12);
-  color: $nb-gold;
-}
 /* 空态（白天 empty 同构，深色） */
 .tasks-page .empty text {
   display: block;
@@ -886,12 +553,7 @@ onUnmounted(() => {
   border-radius: 28rpx;
   margin-bottom: 22rpx;
   background: linear-gradient(90deg, #121a15, #1a241d, #121a15);
-  animation: tasks-pulse 1.2s infinite;
-}
-@keyframes tasks-pulse {
-  50% {
-    opacity: 0.55;
-  }
+  animation: shimmer-pulse 1.2s infinite;
 }
 </style>
 

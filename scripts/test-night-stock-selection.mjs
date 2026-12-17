@@ -35,6 +35,13 @@ function fixture() {
     },
   };
   let reachBottom;
+  const uniMock = { showToast() {}, showModal: opts => opts.success({ confirm: true }) };
+  const confirmMod = {};
+  const confirmSrc = readFileSync(new URL("../src/utils/confirm.ts", import.meta.url), "utf8");
+  vm.runInNewContext(
+    ts.transpileModule(confirmSrc, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText,
+    { exports: confirmMod, uni: uniMock },
+  );
   const imports = {
     vue: { computed, nextTick, ref, shallowRef, watch },
     "@dcloudio/uni-app": { onShow() {}, onReachBottom: fn => { reachBottom = fn; } },
@@ -43,13 +50,14 @@ function fixture() {
     "../../utils/nightMode": { ensureNightCampus: async () => true },
     "../../utils/night": { isDepositGapError: () => false },
     "../../utils/money": { fenToYuan: n => n / 100 },
+    "../../utils/confirm": confirmMod,
     "../../stores/session": { useSessionStore: () => ({ ensure: async () => {} }), isBindRequired: () => false },
   };
   const exports = {};
   vm.runInNewContext(code, {
     exports,
     require: name => imports[name],
-    uni: { showToast() {}, showModal: opts => opts.success({ confirm: true }) },
+    uni: uniMock,
   });
   return { page: exports, stock, state, submissions, reachBottom: () => reachBottom() };
 }

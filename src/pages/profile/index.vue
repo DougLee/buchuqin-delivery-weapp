@@ -21,6 +21,7 @@ import { canManageNightStore, canViewNightHistory, clearWorkspaceSelection, curr
 import { businessScopeKey } from "../../utils/workspaceScope";
 import { nightStoreStatusText } from "../../utils/night";
 import { fenToYuan } from "../../utils/money";
+import { confirmModal } from "../../utils/confirm";
 import type { NightDashboard } from "../../types";
 const session = useSessionStore(),
   profile = ref<StaffProfile>(),
@@ -254,28 +255,26 @@ function toggleStatus() {
   ];
   uni.showActionSheet({
     itemList: options.map((o) => o[1]),
-    success: ({ tapIndex }) => {
+    success: async ({ tapIndex }) => {
       const next = options[tapIndex];
       if (!next || next[0] === profile.value?.status) return;
-      uni.showModal({
+      const ok = await confirmModal({
         title: "切换工作状态",
         content: `确定切换为「${next[1]}」吗？`,
-        success: async (m) => {
-          if (!m.confirm || statusBusy.value || owner !== businessScopeKey(currentBizContext())) return;
-          statusBusy.value = true;
-          try {
-            const updated = await api.updateStatus(next[0]);
-            if (owner !== businessScopeKey(currentBizContext()) || !profile.value) return;
-            profileRevision++;
-            profile.value = { ...profile.value, ...updated };
-            uni.showToast({ title: `已${next[1]}`, icon: "success" });
-          } catch {
-            // ADR-0005(IKA00R)：失败原因 request 层已 toast，这里只防未处理拒绝
-          } finally {
-            statusBusy.value = false;
-          }
-        },
       });
+      if (!ok || statusBusy.value || owner !== businessScopeKey(currentBizContext())) return;
+      statusBusy.value = true;
+      try {
+        const updated = await api.updateStatus(next[0]);
+        if (owner !== businessScopeKey(currentBizContext()) || !profile.value) return;
+        profileRevision++;
+        profile.value = { ...profile.value, ...updated };
+        uni.showToast({ title: `已${next[1]}`, icon: "success" });
+      } catch {
+        // ADR-0005(IKA00R)：失败原因 request 层已 toast，这里只防未处理拒绝
+      } finally {
+        statusBusy.value = false;
+      }
     },
   });
 }
@@ -346,23 +345,21 @@ function help() {
  *  IKC4IN 追加：真退出需调后端解绑 openid——只清本地 token 是假退出，
  *  回首页时静默 wx.login 会立即自动登回原账号（表现为「退出后仍有名字」）。 */
 async function logout() {
-  uni.showModal({
+  const ok = await confirmModal({
     title: "退出登录",
     content: "确定退出当前账号吗？退出后需重新使用工号绑定登录。",
     confirmColor: "#a74432",
-    success: async (m) => {
-      if (!m.confirm) return;
-      // 解绑失败（网络等）也照常清本地态，避免卡在无法退出
-      try {
-        await api.wechatUnbind();
-      } catch {
-        /* request 层已 toast */
-      }
-      clearWorkspaceSelection();
-      clearStaffToken();
-      uni.reLaunch({ url: "/pages/index/index" });
-    },
   });
+  if (!ok) return;
+  // 解绑失败（网络等）也照常清本地态，避免卡在无法退出
+  try {
+    await api.wechatUnbind();
+  } catch {
+    /* request 层已 toast */
+  }
+  clearWorkspaceSelection();
+  clearStaffToken();
+  uni.reLaunch({ url: "/pages/index/index" });
 }
 </script>
 <template>
@@ -600,6 +597,7 @@ async function logout() {
   <view
     v-if="phoneSheetOpen"
     class="phone-sheet-mask"
+    :class="{ 'profile--night': nightMode }"
     @tap="phoneSheetOpen = false"
     ><view class="phone-sheet" @tap.stop
       ><view class="phone-sheet__head"
@@ -635,19 +633,149 @@ async function logout() {
   >
 </template>
 <style scoped lang="scss">
-/* 修改联系电话弹层（道哥 2026-10-20）：底部弹出卡片，品牌绿语言——
-   一键获取大按钮（纯 CSS 手机图标）+ 分隔线 + 手输确认，双通道一屏完成 */
+@import "../../styles/theme.scss";
+@import "../../styles/night.scss";
+
+/* CSS 变量主题化：白天默认令牌，.profile--night 仅覆写变量与表面 mixin */
+.profile,
+.phone-sheet-mask {
+  --pf-ink: #{$ink};
+  --pf-muted: #{$muted};
+  --pf-sub: #667069;
+  --pf-dim: #9aa39d;
+  --pf-line: 2rpx solid #{$line};
+  --pf-accent: #{$primary-dark};
+  --pf-kicker: #{$primary};
+  --pf-online: #{$primary};
+  --pf-danger: #a74432;
+  --pf-icon-bg: #{$soft};
+  --pf-icon-fg: #{$primary-dark};
+  --pf-notify-icon-bg: #{$soft};
+  --pf-notify-icon-fg: #{$primary-dark};
+  --pf-gmv-icon-bg: #{$primary};
+  --pf-avatar-bg: #{$lime};
+  --pf-avatar-fg: #{$primary-dark};
+  --pf-avatar-dot-border: #{$primary-dark};
+  --pf-avatar-dot-bg: #{$primary};
+  --pf-badge-bg: rgba(185, 242, 39, 0.14);
+  --pf-badge-fg: #{$lime};
+  --pf-intern-bg: rgba(37, 185, 90, 0.12);
+  --pf-intern-fg: #07883b;
+  --pf-kpi-num: #{$primary-dark};
+  --pf-add-bg: linear-gradient(150deg, #25b95a, #07883b);
+  --pf-add-fg: #fff;
+  --pf-pulse-ring: rgba(7, 136, 59, 0.28);
+  --pf-skeleton-bg: linear-gradient(90deg, #edf2ed, #fff, #edf2ed);
+  --pf-moon-cut: #fff;
+  --pf-ic-deposit: #b07800;
+  --pf-ic-stock: #0d6b3a;
+  --pf-ic-goods: #2563eb;
+  --pf-chip-bg: rgba(24, 169, 87, 0.12);
+  --pf-chip-fg: #{$primary-dark};
+  --pf-sheet-mask: rgba(6, 46, 35, 0.45);
+  --pf-sheet-bg: #fff;
+  --pf-sheet-border: none;
+  --pf-sheet-shadow: none;
+  --pf-sheet-title: #153628;
+  --pf-sheet-sub: #8a978f;
+  --pf-sheet-div: #b9c4bd;
+  --pf-sheet-div-line: #eef3ef;
+  --pf-sheet-input-bg: #fafbfa;
+  --pf-sheet-input-border: 2rpx solid #e8ece8;
+  --pf-sheet-input-fg: #{$ink};
+  --pf-sheet-submit-bg: #f0f5f1;
+  --pf-sheet-submit-fg: #0b4b36;
+}
+.profile--night {
+  --pf-ink: #{$nb-text};
+  --pf-muted: #{$nb-text-sub};
+  --pf-sub: #{$nb-text-sub};
+  --pf-dim: #{$nb-text-dim};
+  --pf-line: 1px solid rgba(255, 255, 255, 0.06);
+  --pf-accent: #{$nb-gold};
+  --pf-kicker: #{$nb-gold};
+  --pf-online: #{$nb-success};
+  --pf-danger: #{$nb-danger};
+  --pf-icon-bg: rgba(255, 255, 255, 0.08);
+  --pf-icon-fg: #{$nb-gold};
+  --pf-notify-icon-bg: rgba(255, 215, 94, 0.12);
+  --pf-notify-icon-fg: #{$nb-gold};
+  --pf-gmv-icon-bg: rgba(255, 215, 94, 0.12);
+  --pf-avatar-bg: #{$nb-gold};
+  --pf-avatar-fg: #{$nb-gold-ink};
+  --pf-avatar-dot-border: #15241b;
+  --pf-avatar-dot-bg: #{$nb-gold};
+  --pf-badge-bg: rgba(255, 215, 94, 0.14);
+  --pf-badge-fg: #{$nb-gold};
+  --pf-intern-bg: rgba(74, 222, 128, 0.12);
+  --pf-intern-fg: #{$nb-success};
+  --pf-kpi-num: #{$nb-text};
+  --pf-add-bg: #{$nb-gold};
+  --pf-add-fg: #{$nb-gold-ink};
+  --pf-pulse-ring: rgba(74, 222, 128, 0.28);
+  --pf-skeleton-bg: linear-gradient(90deg, #121a15, #1a241d, #121a15);
+  --pf-moon-cut: #{$nb-card};
+  --pf-ic-deposit: #{$nb-gold};
+  --pf-ic-stock: #{$nb-success};
+  --pf-ic-goods: #93c5fd;
+  --pf-chip-bg: rgba(255, 215, 94, 0.12);
+  --pf-chip-fg: #{$nb-gold};
+  --pf-sheet-mask: rgba(0, 0, 0, 0.6);
+  --pf-sheet-bg: #{$nb-surface};
+  --pf-sheet-border: 1px solid #{$nb-border};
+  --pf-sheet-shadow: #{$nb-card-highlight}, #{$nb-shadow};
+  --pf-sheet-title: #eef4ef;
+  --pf-sheet-sub: #{$nb-text-sub};
+  --pf-sheet-div: #5d6f63;
+  --pf-sheet-div-line: rgba(255, 255, 255, 0.08);
+  --pf-sheet-input-bg: #{$nb-bg};
+  --pf-sheet-input-border: 1px solid rgba(255, 255, 255, 0.1);
+  --pf-sheet-input-fg: #eef4ef;
+  --pf-sheet-submit-bg: rgba(255, 215, 94, 0.14);
+  --pf-sheet-submit-fg: #ffd75e;
+}
+.profile.profile--night {
+  @include nb-page;
+}
+.profile--night .profile-card {
+  @include nb-hero;
+  position: relative;
+  overflow: hidden;
+}
+.profile--night .profile-card:after {
+  content: "";
+  position: absolute;
+  width: 260rpx;
+  height: 180rpx;
+  right: -80rpx;
+  bottom: -100rpx;
+  border: 1px solid rgba(223, 228, 162, 0.18);
+  border-radius: 50%;
+  transform: rotate(-32deg);
+  pointer-events: none;
+}
+.profile--night .card {
+  @include nb-card;
+}
+.profile .link-chip {
+  background: var(--pf-chip-bg);
+  color: var(--pf-chip-fg);
+}
+
+/* 修改联系电话弹层（道哥 2026-10-20）：底部弹出卡片，双通道一屏完成 */
 .phone-sheet-mask {
   position: fixed;
   inset: 0;
   z-index: 90;
-  background: rgba(6, 46, 35, 0.45);
+  background: var(--pf-sheet-mask);
   display: flex;
   align-items: flex-end;
 }
 .phone-sheet {
   width: 100%;
-  background: #fff;
+  background: var(--pf-sheet-bg);
+  border: var(--pf-sheet-border);
+  box-shadow: var(--pf-sheet-shadow);
   border-radius: 34rpx 34rpx 0 0;
   padding: 34rpx 34rpx calc(40rpx + env(safe-area-inset-bottom));
   display: flex;
@@ -661,17 +789,17 @@ async function logout() {
 .phone-sheet__title {
   font-size: 32rpx;
   font-weight: 800;
-  color: #153628;
+  color: var(--pf-sheet-title);
 }
 .phone-sheet__close {
   padding: 8rpx;
   font-size: 28rpx;
-  color: #8a978f;
+  color: var(--pf-sheet-sub);
 }
 .phone-sheet__current {
   margin-top: 10rpx;
   font-size: 23rpx;
-  color: #8a978f;
+  color: var(--pf-sheet-sub);
 }
 .phone-sheet__wechat {
   margin-top: 28rpx;
@@ -720,7 +848,7 @@ async function logout() {
   align-items: center;
   gap: 18rpx;
   margin: 30rpx 0;
-  color: #b9c4bd;
+  color: var(--pf-sheet-div);
   font-size: 22rpx;
 }
 .phone-sheet__divider::before,
@@ -728,25 +856,26 @@ async function logout() {
   content: "";
   flex: 1;
   height: 1rpx;
-  background: #eef3ef;
+  background: var(--pf-sheet-div-line);
 }
 .phone-sheet__input {
   height: 88rpx;
-  border: 2rpx solid #e8ece8;
+  border: var(--pf-sheet-input-border);
   border-radius: 20rpx;
   padding: 0 28rpx;
   font-size: 28rpx;
-  background: #fafbfa;
+  background: var(--pf-sheet-input-bg);
+  color: var(--pf-sheet-input-fg);
 }
 .phone-sheet__ph {
-  color: #b9c4bd;
+  color: var(--pf-sheet-div);
 }
 .phone-sheet__submit {
   margin-top: 24rpx;
   height: 88rpx;
   border-radius: 44rpx;
-  background: #f0f5f1;
-  color: #0b4b36;
+  background: var(--pf-sheet-submit-bg);
+  color: var(--pf-sheet-submit-fg);
   font-size: 30rpx;
   font-weight: 700;
   border: none;
@@ -756,10 +885,9 @@ async function logout() {
 }
 .phone-sheet__submit[disabled] {
   opacity: 0.45;
-  color: #0b4b36;
-  background: #f0f5f1;
+  color: var(--pf-sheet-submit-fg);
+  background: var(--pf-sheet-submit-bg);
 }
-@import "../../styles/theme.scss";
 .profile {
   padding-top: 42rpx;
   background:
@@ -789,8 +917,8 @@ async function logout() {
   width: 104rpx;
   height: 104rpx;
   border-radius: 30rpx;
-  background: $lime;
-  color: $primary-dark;
+  background: var(--pf-avatar-bg);
+  color: var(--pf-avatar-fg);
   display: grid;
   place-items: center;
   font-size: 45rpx;
@@ -802,8 +930,8 @@ async function logout() {
   bottom: -5rpx;
   width: 23rpx;
   height: 23rpx;
-  border: 5rpx solid $primary-dark;
-  background: $primary;
+  border: 5rpx solid var(--pf-avatar-dot-border);
+  background: var(--pf-avatar-dot-bg);
   border-radius: 50%;
 }
 .name,
@@ -822,15 +950,15 @@ async function logout() {
 .badge {
   padding: 8rpx 14rpx;
   border-radius: 999rpx;
-  background: rgba(185, 242, 39, 0.14);
-  color: $lime;
+  background: var(--pf-badge-bg);
+  color: var(--pf-badge-fg);
   font-size: 20rpx;
   font-weight: 800;
 }
 /* IKEAGE：实习楼长徽章（绿色系区分优秀履约员黄绿） */
 .badge--intern {
-  background: rgba(37, 185, 90, 0.12);
-  color: #07883b;
+  background: var(--pf-intern-bg);
+  color: var(--pf-intern-fg);
 }
 .kpi {
   display: grid;
@@ -840,7 +968,7 @@ async function logout() {
   text-align: center;
 }
 .kpi > view + view {
-  border-left: 2rpx solid $line;
+  border-left: var(--pf-line);
 }
 .kpi text {
   display: block;
@@ -848,16 +976,16 @@ async function logout() {
 .kpi text:first-child {
   font-size: 31rpx;
   font-weight: 900;
-  color: $primary-dark;
+  color: var(--pf-kpi-num);
 }
 .kpi text:last-child {
   font-size: 20rpx;
-  color: $muted;
+  color: var(--pf-muted);
   margin-top: 4rpx;
 }
 .kicker {
   display: block;
-  color: $primary;
+  color: var(--pf-kicker);
   font-size: 20rpx;
   font-weight: 900;
   letter-spacing: 3rpx;
@@ -870,7 +998,7 @@ async function logout() {
   display: flex;
   align-items: center;
   gap: 18rpx;
-  border-bottom: 2rpx solid $line;
+  border-bottom: var(--pf-line);
 }
 .menu > view:last-child {
   border-bottom: none;
@@ -879,7 +1007,7 @@ async function logout() {
   width: 64rpx;
   height: 64rpx;
   border-radius: 19rpx;
-  background: $soft;
+  background: var(--pf-icon-bg);
   position: relative;
 }
 /* 菜单图标 CSS 绘制（IK9VF8）：替代 "31"/"5F"/"ON" 文本假图标 */
@@ -891,7 +1019,7 @@ async function logout() {
   right: 13rpx;
   top: 17rpx;
   bottom: 9rpx;
-  border: 4rpx solid $primary-dark;
+  border: 4rpx solid var(--pf-icon-fg);
   border-radius: 8rpx;
 }
 .calendar:after {
@@ -901,8 +1029,8 @@ async function logout() {
   right: 21rpx;
   top: 11rpx;
   height: 12rpx;
-  border-left: 4rpx solid $primary-dark;
-  border-right: 4rpx solid $primary-dark;
+  border-left: 4rpx solid var(--pf-icon-fg);
+  border-right: 4rpx solid var(--pf-icon-fg);
   border-radius: 2rpx;
 }
 /* 楼栋：高矮双楼剪影 */
@@ -913,7 +1041,7 @@ async function logout() {
   top: 12rpx;
   width: 20rpx;
   height: 36rpx;
-  border: 4rpx solid $primary-dark;
+  border: 4rpx solid var(--pf-icon-fg);
   border-radius: 6rpx 6rpx 0 0;
 }
 .building:after {
@@ -923,7 +1051,7 @@ async function logout() {
   bottom: 12rpx;
   width: 14rpx;
   height: 24rpx;
-  border: 4rpx solid $primary-dark;
+  border: 4rpx solid var(--pf-icon-fg);
   border-radius: 6rpx 6rpx 0 0;
 }
 /* 工作状态：实心点 + 扩散环（与首页 online__dot 同语义） */
@@ -936,7 +1064,7 @@ async function logout() {
   height: 18rpx;
   margin: -9rpx 0 0 -9rpx;
   border-radius: 50%;
-  background: $primary;
+  background: var(--pf-online);
 }
 .pulse:after {
   content: "";
@@ -947,7 +1075,7 @@ async function logout() {
   height: 34rpx;
   margin: -17rpx 0 0 -17rpx;
   border-radius: 50%;
-  border: 4rpx solid rgba(7, 136, 59, 0.28);
+  border: 4rpx solid var(--pf-pulse-ring);
 }
 /* 电话（IKP0AP）：竖机身圆角轮廓 + 底部按键点，同菜单 CSS 图标语言 */
 .phone:before {
@@ -957,7 +1085,7 @@ async function logout() {
   top: 11rpx;
   bottom: 11rpx;
   width: 24rpx;
-  border: 4rpx solid $primary-dark;
+  border: 4rpx solid var(--pf-icon-fg);
   border-radius: 9rpx;
 }
 .phone:after {
@@ -969,7 +1097,7 @@ async function logout() {
   height: 4rpx;
   margin-left: -6rpx;
   border-radius: 2rpx;
-  background: $primary-dark;
+  background: var(--pf-icon-fg);
 }
 /* 帮助/退出：ASCII 字形全机型稳定，圆环包裹成 icon 观感 */
 .help:before,
@@ -979,49 +1107,30 @@ async function logout() {
   display: grid;
   place-items: center;
   border-radius: 50%;
-  border: 4rpx solid $primary-dark;
+  border: 4rpx solid var(--pf-icon-fg);
   font-size: 24rpx;
   font-weight: 900;
-  color: $primary-dark;
+  color: var(--pf-icon-fg);
 }
 .help:before {
   content: "?";
 }
 .logout:before {
   content: "×";
-  border-color: #a74432;
-  color: #a74432;
+  border-color: var(--pf-danger);
+  color: var(--pf-danger);
 }
-.menu__logout {
-  color: #a74432;
-}
+.menu__logout,
 .menu__logout .menu__body text {
-  color: #a74432;
-}
-.retry {
-  text-align: center;
-  padding: 120rpx 30rpx;
-}
-.retry__title,
-.retry__sub {
-  display: block;
-}
-.retry__title {
-  font-weight: 900;
-  color: $primary-dark;
-}
-.retry__sub {
-  font-size: 21rpx;
-  color: $muted;
-  margin-top: 8rpx;
+  color: var(--pf-danger);
 }
 /* 首屏骨架（IK9VF8）：shimmer 与 tasks/income 同款 */
 .profile-skeleton__card,
 .profile-skeleton__kpi,
 .profile-skeleton__menu {
   border-radius: 34rpx;
-  background: linear-gradient(90deg, #edf2ed, #fff, #edf2ed);
-  animation: profile-pulse 1.2s infinite;
+  background: var(--pf-skeleton-bg);
+  animation: shimmer-pulse 1.2s infinite;
 }
 .profile-skeleton__card {
   height: 168rpx;
@@ -1035,11 +1144,6 @@ async function logout() {
   margin-top: 22rpx;
   border-radius: 30rpx;
 }
-@keyframes profile-pulse {
-  50% {
-    opacity: 0.55;
-  }
-}
 .menu__body {
   flex: 1;
 }
@@ -1048,14 +1152,15 @@ async function logout() {
 }
 .menu__body text:first-child {
   font-weight: 800;
+  color: var(--pf-ink);
 }
 .menu__body text:last-child {
   font-size: 20rpx;
-  color: $muted;
+  color: var(--pf-muted);
   margin-top: 3rpx;
 }
 .online-text {
-  color: $primary;
+  color: var(--pf-online);
   font-size: 22rpx;
   font-weight: 900;
 }
@@ -1075,15 +1180,15 @@ async function logout() {
 }
 .notify__unit {
   font-size: 20rpx;
-  color: #667069;
+  color: var(--pf-sub);
 }
-/* 铃铛图形（CSS 绘制）：与工作台低水位条同语义，绿系 */
+/* 铃铛图形（CSS 绘制）：与工作台低水位条同语义 */
 .notify__icon {
   flex: 0 0 64rpx;
   width: 64rpx;
   height: 64rpx;
   border-radius: 19rpx;
-  background: $soft;
+  background: var(--pf-notify-icon-bg);
   position: relative;
 }
 .notify__icon:before {
@@ -1093,7 +1198,7 @@ async function logout() {
   right: 15rpx;
   top: 13rpx;
   height: 24rpx;
-  border: 5rpx solid $primary-dark;
+  border: 5rpx solid var(--pf-notify-icon-fg);
   border-bottom: none;
   border-radius: 14rpx 14rpx 4rpx 4rpx;
 }
@@ -1106,17 +1211,17 @@ async function logout() {
   height: 12rpx;
   margin-left: -6rpx;
   border-radius: 50%;
-  background: $primary-dark;
+  background: var(--pf-notify-icon-fg);
 }
 .notify__title {
   font-size: 28rpx;
   font-weight: 800;
-  color: $ink;
+  color: var(--pf-ink);
 }
 .notify__num {
   font-size: 40rpx;
   font-weight: 900;
-  color: $primary-dark;
+  color: var(--pf-accent);
   line-height: 1;
 }
 .notify__num--zero {
@@ -1129,8 +1234,8 @@ async function logout() {
   margin: 0;
   padding: 0;
   border-radius: 999rpx;
-  background: linear-gradient(150deg, #25b95a, #07883b);
-  color: #fff;
+  background: var(--pf-add-bg);
+  color: var(--pf-add-fg);
   font-size: 26rpx;
   font-weight: 900;
   display: flex;
@@ -1147,16 +1252,13 @@ async function logout() {
 }
 .notify__add:active {
   transform: scale(0.9);
+  opacity: 0.85;
 }
 .notify__add[disabled] {
   opacity: 0.6;
 }
-.notify__add:active {
-  opacity: 0.85;
-}
-
 .gmv-icon {
-  background: $primary;
+  background: var(--pf-gmv-icon-bg);
 }
 .gmv-nums {
   display: flex;
@@ -1173,14 +1275,14 @@ async function logout() {
 .gmv-nums__num {
   font-size: 30rpx;
   font-weight: 900;
-  color: $ink;
+  color: var(--pf-ink);
 }
 .gmv-nums__num--gmv {
-  color: $primary-dark;
+  color: var(--pf-accent);
 }
 .gmv-nums__unit {
   font-size: 20rpx;
-  color: #9aa39d;
+  color: var(--pf-dim);
 }
 /* IKI3ZP 服务号引导：未绑定引导扫码（点击预览二维码长按识别），已绑定显示完成态 */
 .gzh-guide {
@@ -1194,218 +1296,20 @@ async function logout() {
   display: block;
   font-size: 26rpx;
   font-weight: 800;
-  color: $ink;
+  color: var(--pf-ink);
 }
 .gzh-guide__sub {
   display: block;
   font-size: 21rpx;
-  color: #667069;
+  color: var(--pf-sub);
   margin-top: 6rpx;
 }
 .gzh-guide__arrow {
   font-size: 40rpx;
-  color: #9aa39d;
+  color: var(--pf-dim);
 }
 .gzh-guide--done .gzh-guide__title {
-  color: $primary-dark;
-}
-
-/* ========== V4 夜宵模式深色变体（规格 6 token）：仅 .profile--night 生效，
-   白天端选择器不受影响；覆盖底色/卡面/文字色，布局与行高零变化 ========== */
-@import "../../styles/night.scss";
-.profile--night {
-  @include nb-page;
-}
-.profile--night.profile {
-  @include nb-page;
-}
-/* 头卡 → pf-head 暗绿渐变 + 细描边 */
-.profile--night .profile-card {
-  @include nb-hero;
-  position: relative;
-  overflow: hidden;
-}
-.profile--night .profile-card:after {
-  content: "";
-  position: absolute;
-  width: 260rpx;
-  height: 180rpx;
-  right: -80rpx;
-  bottom: -100rpx;
-  border: 1px solid rgba(223, 228, 162, 0.18);
-  border-radius: 50%;
-  transform: rotate(-32deg);
-  pointer-events: none;
-}
-.profile--night .avatar {
-  background: $nb-gold;
-  color: $nb-gold-ink;
-}
-.profile--night .avatar__dot {
-  border-color: #15241b;
-  background: $nb-gold;
-}
-.profile--night .badge {
-  background: rgba(255, 215, 94, 0.14);
-  color: $nb-gold;
-}
-.profile--night .badge--intern {
-  background: rgba(74, 222, 128, 0.12);
-  color: $nb-success;
-}
-/* 通用卡 → 深卡 */
-.profile--night .kpi,
-.profile--night .notify,
-.profile--night .menu,
-.profile--night .retry {
-  @include nb-card;
-}
-.profile--night .kpi > view + view,
-.profile--night .menu > view {
-  border-color: rgba(255, 255, 255, 0.06);
-}
-.profile--night .kpi text:first-child {
-  color: $nb-text;
-}
-.profile--night .kpi text:last-child {
-  color: $nb-text-sub;
-}
-.profile--night .retry__title {
-  color: $nb-text;
-}
-.profile--night .retry__sub {
-  color: $nb-text-sub;
-}
-.profile--night .menu__body text:first-child {
-  color: $nb-text;
-}
-.profile--night .menu__body text:last-child {
-  color: $nb-text-sub;
-}
-.profile--night .menu__icon {
-  background: rgba(255, 255, 255, 0.08);
-}
-.profile--night .notify__num {
-  color: $nb-gold;
-}
-.profile--night .notify__title {
-  color: $nb-text;
-}
-.profile--night .notify__unit {
-  color: $nb-text-sub;
-}
-.profile--night .notify__icon {
-  background: rgba(255, 215, 94, 0.12);
-}
-.profile--night .notify__icon:before,
-.profile--night .notify__icon:after {
-  background: $nb-gold;
-}
-.profile--night .notify__icon:before {
-  background: transparent;
-  border-color: $nb-gold;
-}
-.profile--night .gmv-nums__num {
-  color: $nb-text;
-}
-.profile--night .gmv-nums__num--gmv {
-  color: $nb-gold;
-}
-.profile--night .gmv-nums__unit {
-  color: $nb-text-sub;
-}
-.profile--night .gmv-icon {
-  background: rgba(255, 215, 94, 0.12);
-}
-.profile--night .gzh-guide__title {
-  color: $nb-text;
-}
-.profile--night .gzh-guide__sub {
-  color: $nb-text-sub;
-}
-.profile--night .gzh-guide__arrow {
-  color: $nb-text-dim;
-}
-.profile--night .online-text {
-  color: $nb-success;
-}
-.profile--night .kicker {
-  color: $nb-gold;
-}
-.profile--night .link-chip {
-  background: rgba(255, 215, 94, 0.12);
-  color: $nb-gold;
-}
-.profile--night .menu__logout,
-.profile--night .menu__logout .menu__body text {
-  color: $nb-danger;
-}
-.profile--night .help:before {
-  border-color: $nb-gold;
-  color: $nb-gold;
-}
-.profile--night .logout:before {
-  border-color: $nb-danger;
-  color: $nb-danger;
-}
-/* 白天菜单图标在深色下的描边色（before/after 均用 $primary-dark 画线） */
-.profile--night .menu__icon:before,
-.profile--night .menu__icon:after {
-  border-color: $nb-gold;
-}
-.profile--night .pulse:before {
-  background: $nb-success;
-}
-.profile--night .pulse:after {
-  border-color: rgba(74, 222, 128, 0.28);
-}
-.profile--night .notify__add {
-  background: $nb-gold;
-  color: $nb-gold-ink;
-}
-/* 骨架 shimmer 深色 */
-.profile--night .profile-skeleton__card,
-.profile--night .profile-skeleton__kpi,
-.profile--night .profile-skeleton__menu {
-  background: linear-gradient(90deg, #121a15, #1a241d, #121a15);
-}
-/* 电话弹层深色（夜宵模式下弹出观感一致；白天端不受影响） */
-.profile--night ~ .phone-sheet-mask {
-  background: rgba(0, 0, 0, 0.6);
-}
-.profile--night ~ .phone-sheet-mask .phone-sheet {
-  @include nb-card;
-}
-.profile--night ~ .phone-sheet-mask .phone-sheet__title {
-  color: #eef4ef;
-}
-.profile--night ~ .phone-sheet-mask .phone-sheet__close,
-.profile--night ~ .phone-sheet-mask .phone-sheet__current {
-  color: $nb-text-sub;
-}
-.profile--night ~ .phone-sheet-mask .phone-sheet__divider {
-  color: #5d6f63;
-}
-.profile--night ~ .phone-sheet-mask .phone-sheet__divider::before,
-.profile--night ~ .phone-sheet-mask .phone-sheet__divider::after {
-  background: rgba(255, 255, 255, 0.08);
-}
-.profile--night ~ .phone-sheet-mask .phone-sheet__input {
-  background: $nb-bg;
-  border-color: rgba(255, 255, 255, 0.1);
-  color: #eef4ef;
-}
-.profile--night ~ .phone-sheet-mask .phone-sheet__ph {
-  color: #5d6f63;
-}
-.profile--night ~ .phone-sheet-mask .phone-sheet__submit {
-  background: rgba(255, 215, 94, 0.14);
-  color: #ffd75e;
-}
-.profile--night ~ .phone-sheet-mask .phone-sheet__submit[disabled] {
-  opacity: 0.45;
-  color: #ffd75e;
-  background: rgba(255, 215, 94, 0.14);
+  color: var(--pf-accent);
 }
 
 /* ========== V4 夜宵经营分组（画面④）：白天同款白卡行，仅月牙小标识别 ========== */
@@ -1414,7 +1318,7 @@ async function logout() {
   align-items: center;
   gap: 14rpx;
   min-height: 88rpx;
-  border-bottom: 2rpx solid $line;
+  border-bottom: var(--pf-line);
 }
 /* 月牙：金黄亮面 + 卡面缺口（CSS 圆缺法） */
 .night-group__moon {
@@ -1433,19 +1337,13 @@ async function logout() {
   width: 26rpx;
   height: 26rpx;
   border-radius: 50%;
-  background: #fff;
-}
-.profile--night .night-group__moon:after {
-  background: $nb-card;
+  background: var(--pf-moon-cut);
 }
 .night-group__title {
   flex: 1;
   font-size: 27rpx;
   font-weight: 900;
-  color: $ink;
-}
-.profile--night .night-group__title {
-  color: $nb-text;
+  color: var(--pf-ink);
 }
 .night-group__chip {
   flex: none;
@@ -1483,7 +1381,7 @@ async function logout() {
   place-items: center;
   font-size: 30rpx;
   font-weight: 900;
-  color: #b07800;
+  color: var(--pf-ic-deposit);
 }
 .night-ic-stock {
   overflow: hidden;
@@ -1495,7 +1393,7 @@ async function logout() {
   right: 17rpx;
   top: 20rpx;
   bottom: 12rpx;
-  border: 4rpx solid #0d6b3a;
+  border: 4rpx solid var(--pf-ic-stock);
   border-radius: 8rpx;
 }
 .night-ic-stock:after {
@@ -1505,7 +1403,7 @@ async function logout() {
   right: 24rpx;
   top: 8rpx;
   height: 14rpx;
-  border: 4rpx solid #0d6b3a;
+  border: 4rpx solid var(--pf-ic-stock);
   border-bottom: none;
   border-radius: 10rpx 10rpx 0 0;
 }
@@ -1517,28 +1415,13 @@ async function logout() {
   left: 14rpx;
   right: 14rpx;
   border-radius: 2rpx;
-  background: #2563eb;
+  background: var(--pf-ic-goods);
 }
 .night-ic-goods:before {
   top: 18rpx;
-  box-shadow: 0 11rpx 0 #2563eb;
+  box-shadow: 0 11rpx 0 var(--pf-ic-goods);
 }
 .night-ic-goods:after {
   top: 40rpx;
-}
-/* 深色变体下的分组行图标 */
-.profile--night .night-ic-deposit:before {
-  color: $nb-gold;
-}
-.profile--night .night-ic-stock:before,
-.profile--night .night-ic-stock:after {
-  border-color: $nb-success;
-}
-.profile--night .night-ic-goods:before,
-.profile--night .night-ic-goods:after {
-  background: #93c5fd;
-}
-.profile--night .night-ic-goods:before {
-  box-shadow: 0 11rpx 0 #93c5fd;
 }
 </style>

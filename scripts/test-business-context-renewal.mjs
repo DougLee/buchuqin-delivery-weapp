@@ -52,7 +52,7 @@ function fixture() {
   }
   load(path.join(src, "App.vue"));
   const store = load(path.join(src, "stores/businessContext.ts")).useBusinessContextStore();
-  const { request } = load(path.join(src, "api/request.ts"));
+  const { request, setStaffToken } = load(path.join(src, "api/request.ts"));
   const businessPath = "/fulfillment/business-context";
   function respond(endpoint, status, data) {
     const req = requests.find(r => !r.replied && r.path === endpoint);
@@ -63,7 +63,7 @@ function fixture() {
   async function prime() {
     const cold = store.read(); respond(businessPath, 200, context); await cold;
   }
-  return { request, store, prime, storage, respond, requests, businessPath, navigation };
+  return { request, setStaffToken, store, prime, storage, respond, requests, businessPath, navigation };
 }
 
 test("权限请求中途 401，续登后所有等待页面拿到新 token 的同一份核验结果", async () => {
@@ -98,7 +98,7 @@ test("续登未返回时切换账号，旧响应不能覆盖新 token 或再次�
   const write = f.request("/command", { method: "POST" });
   const failed = assert.rejects(write, /会话已变更/);
   f.respond("/command", 401); await tick();
-  f.storage.set("staffToken", "someone-else");
+  f.setStaffToken("someone-else");
   f.respond("/auth/wechat-login", 200, { token: "old-renewed", user: { role: "building-manager", id: "a" } });
   await failed;
   assert.equal(f.storage.get("staffToken"), "someone-else");

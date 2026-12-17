@@ -8,6 +8,8 @@ import { uploadImage } from "../../api/upload";
 import { useSessionStore } from "../../stores/session";
 import { formatShort } from "../../utils/datetime";
 import { fenToYuan } from "../../utils/money";
+import { confirmModal } from "../../utils/confirm";
+import ProofImagePicker from "../../components/ProofImagePicker.vue";
 import type { Task } from "../../types";
 const session = useSessionStore(),
   task = ref<Task>();
@@ -221,15 +223,11 @@ async function handoverProofPhoto(): Promise<string> {
     | { url: string; ts: number }
     | "";
   if (last && last.url && Date.now() - last.ts < 60_000) {
-    const reuse = await new Promise<boolean>((resolve) => {
-      uni.showModal({
-        title: "复用上次照片",
-        content: "1 分钟内拍过交接照片，直接用上次那张？",
-        confirmText: "用上次",
-        cancelText: "重新拍",
-        success: (r) => resolve(r.confirm),
-        fail: () => resolve(false),
-      });
+    const reuse = await confirmModal({
+      title: "复用上次照片",
+      content: "1 分钟内拍过交接照片，直接用上次那张？",
+      confirmText: "用上次",
+      cancelText: "重新拍",
     });
     if (reuse) return last.url;
   }
@@ -266,33 +264,6 @@ const deliverDialogOpen = ref(false),
   deliverProofImages = ref<string[]>([]),
   deliverRemark = ref(""),
   deliverUploading = ref(false);
-async function addDeliverProof() {
-  if (deliverUploading.value) return;
-  let paths: string[] = [];
-  try {
-    paths = await pickImages(3);
-  } catch (e) {
-    // 选图失败透出（2026-10-24 道哥复现「点凭证没框弹出来」排查）：
-    // 此前整个 catch 静默吞错——chooseImage fail（权限/基础库）用户看不到
-    // 任何反馈。取消仍静默，失败必须可见。
-    const msg = e instanceof Error ? e.message : "";
-    if (!/已取消/.test(msg))
-      uni.showToast({ title: msg || "无法选择照片", icon: "none", duration: 3000 });
-    return;
-  }
-  if (!paths.length) return;
-  deliverUploading.value = true;
-  uni.showLoading({ title: "照片上传中", mask: true });
-  try {
-    const urls = await Promise.all(paths.map((p) => uploadImage(p)));
-    deliverProofImages.value = [...deliverProofImages.value, ...urls].slice(0, 3);
-  } catch {
-    /* uploadImage 已 toast 具体原因，这里仅复位状态 */
-  } finally {
-    deliverUploading.value = false;
-    safeHideLoading();
-  }
-}
 function removeDeliverProof(index: number) {
   deliverProofImages.value = deliverProofImages.value.filter((_, i) => i !== index);
 }
@@ -622,12 +593,15 @@ async function confirmDeliver() {
           class="deliver-photo"
           ><image :src="img" mode="aspectFill" @tap="removeDeliverProof(i)"
         /></view
-        ><view
+        ><ProofImagePicker
           v-if="deliverProofImages.length < 3"
-          class="deliver-photo deliver-photo--add"
-          @tap="addDeliverProof"
-          ><text>＋<text class="deliver-photo--sub">凭证</text></text></view
-        ></view
+          v-model="deliverProofImages"
+          :max="3"
+          :disabled="acting"
+          theme="day"
+          label="＋ 凭证"
+          @busy="deliverUploading = $event"
+        /></view
       ><input
         v-model="deliverRemark"
         class="input-dialog__input"
@@ -640,7 +614,7 @@ async function confirmDeliver() {
       </button
       ><button
         class="input-dialog__btn input-dialog__btn--primary"
-        :disabled="acting"
+        :disabled="acting || deliverUploading"
         @tap="confirmDeliver"
       >
         确认送达
@@ -670,27 +644,11 @@ async function confirmDeliver() {
   font-weight: 900;
   margin: 18rpx 0;
 }
-/* IKRMQF：楼栋性别徽标——男寝蓝/女寝粉，mixed 不显示 */
-.gender-tag {
-  display: inline-block;
+.destination .gender-tag {
   margin-left: 10rpx;
   padding: 4rpx 16rpx;
   border-radius: 10rpx;
   font-size: 24rpx;
-  font-weight: 700;
-  vertical-align: middle;
-}
-.gender-tag--male {
-  background: #e8f1fd;
-  color: #2563eb;
-}
-.gender-tag--female {
-  background: #fdeef3;
-  color: #db2777;
-}
-.gender-tag--mixed {
-  background: #eef1ef;
-  color: #667069;
 }
 .muted-light {
   opacity: 0.82;
@@ -728,23 +686,6 @@ async function confirmDeliver() {
 .income {
   color: $primary-dark;
   font-weight: 900;
-}
-.retry {
-  text-align: center;
-  padding: 120rpx 30rpx;
-}
-.retry__title,
-.retry__sub {
-  display: block;
-}
-.retry__title {
-  font-weight: 900;
-  color: $primary-dark;
-}
-.retry__sub {
-  font-size: 21rpx;
-  color: $muted;
-  margin-top: 8rpx;
 }
 .timeline {
   padding: 26rpx 28rpx;
@@ -986,14 +927,6 @@ async function confirmDeliver() {
   width: 100%;
   height: 100%;
 }
-.deliver-photo--add {
-  border: 2rpx dashed $line;
-  background: $paper;
-}
-.deliver-photo--sub {
-  font-size: 22rpx;
-  margin-left: 6rpx;
-}
 .danger {
   min-height: 88rpx;
   border-radius: 28rpx;
@@ -1011,7 +944,7 @@ async function confirmDeliver() {
 .detail-skeleton__timeline {
   border-radius: 32rpx;
   background: linear-gradient(90deg, #edf2ed, #fff, #edf2ed);
-  animation: detail-pulse 1.2s infinite;
+  animation: shimmer-pulse 1.2s infinite;
 }
 .detail-skeleton__summary {
   height: 240rpx;
@@ -1023,10 +956,5 @@ async function confirmDeliver() {
 .detail-skeleton__timeline {
   height: 380rpx;
   margin-top: 22rpx;
-}
-@keyframes detail-pulse {
-  50% {
-    opacity: 0.55;
-  }
 }
 </style>

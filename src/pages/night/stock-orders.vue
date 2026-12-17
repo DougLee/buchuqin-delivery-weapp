@@ -6,6 +6,8 @@ import { api } from "../../api";
 import { useSessionStore } from "../../stores/session";
 import { fenToYuan } from "../../utils/money";
 import { formatShort } from "../../utils/datetime";
+import { confirmModal } from "../../utils/confirm";
+import { mergeById } from "../../utils/pagination";
 import type { NightStockOrder } from "../../types";
 
 const session = useSessionStore();
@@ -46,7 +48,7 @@ async function load(reset = true) {
     const next = reset ? 1 : page.value + 1;
     const r = await api.nightStockOrders(next, 20, filter.value);
     if (current !== generation) return;
-    items.value = reset ? r.items : [...items.value, ...r.items];
+    items.value = reset ? r.items : mergeById(items.value, r.items);
     total.value = r.total;
     page.value = next;
   } catch {
@@ -70,16 +72,7 @@ function editReceipt(order: NightStockOrder) {
   );
 }
 const confirm = (title: string, content: string) =>
-  new Promise<boolean>((resolve) =>
-    uni.showModal({
-      title,
-      content,
-      confirmText: '确认',
-      cancelText: '取消',
-      success: (r) => resolve(Boolean(r.confirm)),
-      fail: () => resolve(false),
-    }),
-  );
+  confirmModal({ title, content });
 async function cancel(order: NightStockOrder) {
   if (busy.value) return;
   busy.value = true;

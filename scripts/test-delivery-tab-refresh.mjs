@@ -38,8 +38,10 @@ function fixture(kind) {
     $off: name => handlers.delete(name),
     hideTabBar() {}, showTabBar() {}, setNavigationBarColor() {}, stopPullDownRefresh() {},
   };
-  const scope = {};
+  const scope = {}, pagination = {}, confirmMod = {};
   vm.runInNewContext(compile(readFileSync(new URL("../src/utils/workspaceScope.ts", import.meta.url), "utf8")), { exports: scope, uni });
+  vm.runInNewContext(compile(readFileSync(new URL("../src/utils/pagination.ts", import.meta.url), "utf8")), { exports: pagination });
+  vm.runInNewContext(compile(readFileSync(new URL("../src/utils/confirm.ts", import.meta.url), "utf8")), { exports: confirmMod, uni });
   const life = {};
   for (const name of ["onShow", "onHide", "onUnload", "onReachBottom", "onPullDownRefresh"])
     life[name] = fn => { callbacks[name] = fn; };
@@ -58,6 +60,8 @@ function fixture(kind) {
       dayTabGuard: async () => state.ctx?.dayDuty ? "day" : "night",
     },
     "../../utils/workspaceScope": scope,
+    "../../utils/pagination": pagination,
+    "../../utils/confirm": confirmMod,
     "../../api": { api },
     "../../api/request": { isRetryable: e => e.message === "网络异常" },
     "../../types": { isManagerRole: role => role.includes("manager") },

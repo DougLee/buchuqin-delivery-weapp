@@ -7,6 +7,8 @@ import ProofImagePicker from "../../components/ProofImagePicker.vue";
 import { useSessionStore } from "../../stores/session";
 import { fenToYuan } from "../../utils/money";
 import { formatShort } from "../../utils/datetime";
+import { confirmModal } from "../../utils/confirm";
+import { mergeById } from "../../utils/pagination";
 import type {
   NightProduct,
   NightInventoryReport,
@@ -158,14 +160,12 @@ async function loadMore(kind: 'reports' | 'txns') {
     if (kind === 'reports') {
       const result = await api.nightInventoryReports(reportPage.value + 1);
       if (generation !== loadGeneration) return;
-      const seen = new Set(reports.value.map(row => row.id));
-      reports.value = [...reports.value, ...result.items.filter(row => !seen.has(row.id))];
+      reports.value = mergeById(reports.value, result.items);
       reportPage.value = result.page; reportTotal.value = result.total;
     } else {
       const result = await api.nightInventoryTxns(undefined, txnPage.value + 1);
       if (generation !== loadGeneration) return;
-      const seen = new Set(txns.value.map(row => row.id));
-      txns.value = [...txns.value, ...result.items.filter(row => !seen.has(row.id))];
+      txns.value = mergeById(txns.value, result.items);
       txnPage.value = result.page; txnTotal.value = result.total;
     }
   } catch { uni.showToast({ title: '加载失败，可点击重试', icon: 'none' }); }
@@ -220,21 +220,17 @@ async function submit() {
       return toast("账实一致，无需提交差异");
   }
   busy.value = true;
-  const confirmed = await new Promise<boolean>((resolve) =>
-    uni.showModal({
-      confirmText: '确认申报',
-      cancelText: '再核对',
-      title: resubmitId.value
-        ? "补充报损说明"
-        : tab.value === "loss"
-          ? "确认报损申报"
-          : "确认盘点差异",
-      content:
-        "盘亏和店内损耗会先冻结相应可售库存，审核通过后确认损耗并释放额度；盘盈通过后入库。盘点时请只计可售实物，待配送和已冻结数量单列。",
-      success: (r) => resolve(Boolean(r.confirm)),
-      fail: () => resolve(false),
-    }),
-  );
+  const confirmed = await confirmModal({
+    confirmText: "确认申报",
+    cancelText: "再核对",
+    title: resubmitId.value
+      ? "补充报损说明"
+      : tab.value === "loss"
+        ? "确认报损申报"
+        : "确认盘点差异",
+    content:
+      "盘亏和店内损耗会先冻结相应可售库存，审核通过后确认损耗并释放额度；盘盈通过后入库。盘点时请只计可售实物，待配送和已冻结数量单列。",
+  });
   if (!confirmed) { busy.value = false; return; }
   try {
     if (resubmitId.value)

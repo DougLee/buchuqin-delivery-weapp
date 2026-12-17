@@ -57,6 +57,7 @@ onHide(() => { foreground = false; stopPolling(); });
 </script>
 <style lang="scss">
 @import "./styles/theme.scss";
+@import "./styles/common.scss";
 page {
   background: $paper;
   color: $ink;

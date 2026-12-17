@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 
 const source = path => readFileSync(new URL("../src/" + path, import.meta.url), "utf8");
 function compiled(code) {
@@ -17,6 +17,8 @@ const bottomTab = compiled(source("components/NightTabBar.vue").split('<script s
   + "\nexports.onTap = onTap;");
 const cacheCode = compiled(source("utils/nightOrderGroups.ts"));
 const scopeCode = compiled(source("utils/workspaceScope.ts"));
+const paginationCode = compiled(source("utils/pagination.ts"));
+const countdownCode = compiled(source("composables/useCountdown.ts"));
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
 function fixture(patch = {}) {
@@ -39,20 +41,25 @@ function fixture(patch = {}) {
     return call;
   }
   const api = { tasksPage: request, nightOrders: request, nightAccept() { return Promise.resolve(); } };
-  const caches = {}, scope = {};
+  const caches = {}, scope = {}, pagination = {};
   vm.runInNewContext(cacheCode, { exports: caches, Date });
   vm.runInNewContext(scopeCode, { exports: scope, uni });
+  vm.runInNewContext(paginationCode, { exports: pagination });
   function mount() {
     const hooks = {};
     const on = name => fn => (hooks[name] ??= []).push(fn);
+    const vueMod = { computed, ref, watch, onMounted: on("mount"), onUnmounted: on("unmount") };
+    const countdown = {};
+    vm.runInNewContext(countdownCode, { exports: countdown, require: mod => mod === "vue" ? vueMod : {}, Date, setInterval: () => 1, clearInterval() {} });
     const modules = {
-      vue: { computed, ref, onMounted: on("mount"), onUnmounted: on("unmount") },
+      vue: vueMod,
       "@dcloudio/uni-app": { onShow: on("show"), onHide: on("hide"), onPullDownRefresh: on("pull"), onReachBottom: on("bottom") },
       "../../utils/nightMode": { nightTabGuard() {}, canViewNightHistory: c => !!c.staffId && c.hasNightStore, currentBizContext: () => ctx,
         nightHistoryContext: async tab => { assert.equal(tab, "tab"); return ctx.staffId ? ctx : undefined; } },
       "../../utils/workspaceScope": scope, "../../utils/nightOrderGroups": caches,
+      "../../utils/pagination": pagination, "../../composables/useCountdown": countdown,
       "../../stores/session": { useSessionStore: () => ({ ensure: async () => {} }), isBindRequired: () => false },
-      "../../api": { api }, "../../utils/money": {}, "../../components/NightTabBar.vue": {},
+      "../../api": { api }, "../../utils/money": {}, "../../components/NightTabBar.vue": {}, "../../components/DayTaskCard.vue": {},
     };
     const exports = {};
     vm.runInNewContext(orderTab, { exports, require: mod => modules[mod], uni, setInterval: () => 1, clearInterval() {} });

@@ -7,6 +7,7 @@ import { isRetryable } from "../../api/request";
 import { useSessionStore } from "../../stores/session";
 import { formatShort } from "../../utils/datetime";
 import { fenToYuan } from "../../utils/money";
+import { confirmModal } from "../../utils/confirm";
 import type { LeaveItem } from "../../types";
 const items = ref<LeaveItem[]>([]);
 const session = useSessionStore();
@@ -125,38 +126,28 @@ async function accept(id: string) {
   }
 }
 /** 拒绝调配邀请（IK8W5U）：POST dispatch-invitations/:id/reject */
-function reject(id: string) {
-  uni.showModal({
-    title: "拒绝调配",
-    content: "确定拒绝该跨楼调配邀请吗？",
-    success: async (m) => {
-      if (!m.confirm) return;
-      try {
-        await api.rejectDispatch(id);
-        await load();
-        uni.showToast({ title: "已拒绝调配", icon: "success" });
-      } catch {
-        // ADR-0005(IKA00R)：失败原因 request 层已 toast，这里只防未处理拒绝
-      }
-    },
-  });
+async function reject(id: string) {
+  if (!(await confirmModal({ title: "拒绝调配", content: "确定拒绝该跨楼调配邀请吗？" })))
+    return;
+  try {
+    await api.rejectDispatch(id);
+    await load();
+    uni.showToast({ title: "已拒绝调配", icon: "success" });
+  } catch {
+    // ADR-0005(IKA00R)：失败原因 request 层已 toast，这里只防未处理拒绝
+  }
 }
 /** 撤销待审核请假（IK8W5U）：POST leave-requests/:id/cancel */
-function cancelRequest(id: string) {
-  uni.showModal({
-    title: "撤销请假",
-    content: "确定撤销这条请假申请吗？",
-    success: async (m) => {
-      if (!m.confirm) return;
-      try {
-        await api.cancelLeave(id);
-        await load();
-        uni.showToast({ title: "已撤销", icon: "success" });
-      } catch {
-        // ADR-0005(IKA00R)：失败原因 request 层已 toast，这里只防未处理拒绝
-      }
-    },
-  });
+async function cancelRequest(id: string) {
+  if (!(await confirmModal({ title: "撤销请假", content: "确定撤销这条请假申请吗？" })))
+    return;
+  try {
+    await api.cancelLeave(id);
+    await load();
+    uni.showToast({ title: "已撤销", icon: "success" });
+  } catch {
+    // ADR-0005(IKA00R)：失败原因 request 层已 toast，这里只防未处理拒绝
+  }
 }
 </script>
 <template>
@@ -435,7 +426,6 @@ function cancelRequest(id: string) {
   margin-top: 34rpx;
 }
 .retry {
-  text-align: center;
   padding: 100rpx 30rpx;
   margin-bottom: 20rpx;
 }
@@ -445,24 +435,6 @@ function cancelRequest(id: string) {
   border-radius: 24rpx;
   margin-bottom: 20rpx;
   background: linear-gradient(90deg, #edf2ed, #fff, #edf2ed);
-  animation: leave-pulse 1.2s infinite;
-}
-@keyframes leave-pulse {
-  50% {
-    opacity: 0.55;
-  }
-}
-.retry__title,
-.retry__sub {
-  display: block;
-}
-.retry__title {
-  font-weight: 900;
-  color: $primary-dark;
-}
-.retry__sub {
-  font-size: 21rpx;
-  color: $muted;
-  margin-top: 8rpx;
+  animation: shimmer-pulse 1.2s infinite;
 }
 </style>

@@ -345,23 +345,6 @@ function editFeaturedSort(p: NightProduct) {
   min-width: 0;
   height: 100%;
 }
-.retry {
-  text-align: center;
-  padding: 120rpx 30rpx;
-}
-.retry__title,
-.retry__sub {
-  display: block;
-}
-.retry__title {
-  font-weight: 900;
-  color: $nb-text;
-}
-.retry__sub {
-  font-size: 21rpx;
-  color: $nb-text-sub;
-  margin-top: 8rpx;
-}
 .hint {
   padding: 22rpx 28rpx;
   margin-bottom: 20rpx;
@@ -510,12 +493,7 @@ function editFeaturedSort(p: NightProduct) {
   border-radius: 30rpx;
   margin-bottom: 16rpx;
   background: linear-gradient(90deg, #121a15, #1a241d, #121a15);
-  animation: products-pulse 1.2s infinite;
-}
-@keyframes products-pulse {
-  50% {
-    opacity: 0.55;
-  }
+  animation: shimmer-pulse 1.2s infinite;
 }
 </style>
 

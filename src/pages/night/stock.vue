@@ -7,6 +7,7 @@ import { ApiError } from "../../api/request";
 import { useSessionStore, isBindRequired } from "../../stores/session";
 import { fenToYuan } from "../../utils/money";
 import { isDepositGapError } from "../../utils/night";
+import { confirmModal } from "../../utils/confirm";
 import type { NightStockQuota, NightPoolItem } from "../../types";
 
 /**
@@ -162,30 +163,24 @@ function normalizeQty(item: NightPoolItem) { quantityInputs.value[item.catalogPr
 async function submit() {
   if (!canSubmit.value) return;
   if (!requestId.value && overQuota.value) {
-    uni.showModal({
+    const goDeposit = await confirmModal({
       title: "押金额度不足",
       content: `还差 ¥${fenToYuan(orderValue.value - usableQuota.value)} 额度，请先缴纳押金。`,
       confirmText: "去交押金",
-      cancelText: '取消',
-      success: (r) => {
-        if (r.confirm) uni.navigateTo({ url: "/pages/night/deposit" });
-      },
+      cancelText: "取消",
     });
+    if (goDeposit) uni.navigateTo({ url: "/pages/night/deposit" });
     return;
   }
   if (!requestId.value) {
     const selection = quantities.value;
     confirming.value = true;
-    const confirmation = await new Promise<boolean>((resolve) =>
-      uni.showModal({
-        title: "提交备货申请",
-        confirmText: "确认提交",
-        cancelText: "再核对",
-        content: `提交后预留仓库库存 ${pickedCount.value} 件，占用额度 ¥${fenToYuan(orderValue.value)}。校区审核出库后，请核对实收数量并确认收货。`,
-        success: (r) => resolve(Boolean(r.confirm)),
-        fail: () => resolve(false),
-      }),
-    );
+    const confirmation = await confirmModal({
+      title: "提交备货申请",
+      confirmText: "确认提交",
+      cancelText: "再核对",
+      content: `提交后预留仓库库存 ${pickedCount.value} 件，占用额度 ¥${fenToYuan(orderValue.value)}。校区审核出库后，请核对实收数量并确认收货。`,
+    });
     confirming.value = false;
     if (!confirmation || !canSubmit.value) return;
     if (selection !== quantities.value) {
@@ -217,17 +212,15 @@ async function submit() {
     // 这里升级为弹窗引导补缴押金，不留死路
     if (e instanceof ApiError && isDepositGapError(e.message)) {
       const gap = e.message.match(/超出押金\s*([\d.]+)\s*元/);
-      uni.showModal({
+      const goDeposit = await confirmModal({
         title: "押金额度不足",
         content: gap
           ? `本次备货超出押金 ${gap[1]} 元。补缴押金（按押金档位递增）后即可继续进货。`
           : "本次备货货值超出押金余额，请先补缴押金（按押金档位递增）。",
         confirmText: "去补缴",
-        cancelText: '取消',
-        success: (r) => {
-          if (r.confirm) uni.navigateTo({ url: "/pages/night/deposit" });
-        },
+        cancelText: "取消",
       });
+      if (goDeposit) uni.navigateTo({ url: "/pages/night/deposit" });
     }
   } finally {
     submitting.value = false;
@@ -501,23 +494,6 @@ async function submit() {
   line-height: 2.5;
   margin-top: 10rpx;
 }
-.retry {
-  text-align: center;
-  padding: 120rpx 30rpx;
-}
-.retry__title,
-.retry__sub {
-  display: block;
-}
-.retry__title {
-  font-weight: 900;
-  color: $nb-text;
-}
-.retry__sub {
-  font-size: 21rpx;
-  color: $nb-text-sub;
-  margin-top: 8rpx;
-}
 /* 额度仪表 */
 .quota {
   display: grid;
@@ -733,7 +709,7 @@ async function submit() {
 .stock-skeleton__row {
   border-radius: 30rpx;
   background: linear-gradient(90deg, #121a15, #1a241d, #121a15);
-  animation: stock-pulse 1.2s infinite;
+  animation: shimmer-pulse 1.2s infinite;
 }
 .stock-skeleton__bar {
   height: 130rpx;
@@ -741,11 +717,6 @@ async function submit() {
 .stock-skeleton__row {
   height: 150rpx;
   margin-top: 16rpx;
-}
-@keyframes stock-pulse {
-  50% {
-    opacity: 0.55;
-  }
 }
 </style>
 

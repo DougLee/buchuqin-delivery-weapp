@@ -9,6 +9,7 @@ import { fenToYuan } from "../../utils/money";
 import type { CommissionBill, Dashboard } from "../../types";
 /* V4 夜宵模式守卫：night 模式 reLaunch 夜宵收入页（接口异常兜底 day 不影响本页） */
 import { dayTabGuard } from "../../utils/nightMode";
+import IncomeTrendCard from "../../components/IncomeTrendCard.vue";
 const session = useSessionStore(),
   bill = ref<CommissionBill & { total?: number }>(),
   /** IK8W5V：加载失败标记，展示重试入口避免页面永久空白 */
@@ -78,9 +79,9 @@ onShow(async () => {
 /** 访客登录入口（IKC4IN）：用户自主点击后进登录页 */
 const goLogin = () => uni.navigateTo({ url: "/pages/login/index" });
 /** 月份切换（IK9AWZ）：picker fields=month，回调即按月重查 */
-function onMonthChange(e: { detail: { value: string } }) {
-  month.value = e.detail.value;
-  load(e.detail.value);
+function onMonthChange(value: string) {
+  month.value = value;
+  void load(value);
 }
 /** IK8W5V 去演示化：柱状图由 records 真实数据驱动（近 7 天单量），无数据显示空态文案 */
 const week = computed(() => {
@@ -136,44 +137,21 @@ const week = computed(() => {
     </view>
   </view>
   <view v-else-if="bill" class="page income-page"
-    ><view class="income-hero"
-      ><view class="income-hero__top"
-        ><view
-          ><!-- IK9U48：月份只保留右上角切换入口，左上角不再重复展示 -->
-<text class="kicker">INCOME</text
-          ><text class="label">{{
-            isCurrent ? "本月已得 · 待结算" : "当月收入"
-          }}</text></view
-        ><!-- 月份切换（IK9AWZ）：picker 月份粒度，选中即重查 -->
-<picker
-          mode="date"
-          fields="month"
-          :value="month"
-          @change="onMonthChange"
-          ><text class="bill-tag">{{ month }}
-            <text class="chevron--down"/></text></picker
-        ></view
-      ><text class="amount"><small>¥</small>{{ fenToYuan(bill.payable) }}</text
-      ><view class="trend"
-        ><!-- IK8W5V：柱状图由近 7 天提成记录驱动，无数据显示空态文案；
-            非当月视图不画「近 7 日」柱（数据是整月记录，画了必错） -->
-<view v-if="isCurrent" class="trend__bars"
-          ><view
-            v-for="d in week.days"
-            :key="d.label"
-            class="trend__bar"
-            :class="{ 'trend__bar--dim': !d.count }"
-            :style="{ height: d.height + 'px' }"
-          ></view></view
-        ><text>{{
-          isCurrent
-            ? week.total
-              ? `近 7 日完成 ${week.total} 单`
-              : "近 7 日暂无提成记录"
-            : `该月共 ${bill.total ?? bill.records.length} 笔提成`
-        }}</text></view
-      ></view
-    ><view class="breakdown card"
+    ><IncomeTrendCard
+      kicker="INCOME"
+      :label="isCurrent ? '本月已得 · 待结算' : '当月收入'"
+      :amount="fenToYuan(bill.payable)"
+      :month="month"
+      :bars="isCurrent ? week.days : []"
+      :trend-text="
+        isCurrent
+          ? week.total
+            ? `近 7 日完成 ${week.total} 单`
+            : '近 7 日暂无提成记录'
+          : `该月共 ${bill.total ?? bill.records.length} 笔提成`
+      "
+      @month-change="onMonthChange"
+    /><view class="breakdown card"
       ><view
         ><text>社群底薪</text
         ><strong>¥{{ fenToYuan(bill.baseSalary) }}</strong></view
@@ -221,32 +199,6 @@ const week = computed(() => {
     radial-gradient(circle at 90% 7%, rgba(185, 242, 39, 0.2), transparent 25%),
     $paper;
 }
-.income-hero {
-  position: relative;
-  overflow: hidden;
-  padding: 36rpx;
-  border-radius: 38rpx;
-  background: linear-gradient(145deg, $primary-deep, $primary-dark);
-  color: #fff;
-  box-shadow: 0 18rpx 42rpx rgba(3, 45, 34, 0.22);
-}
-.income-hero:after {
-  content: "";
-  position: absolute;
-  width: 230rpx;
-  height: 230rpx;
-  border-radius: 50%;
-  right: -80rpx;
-  bottom: -110rpx;
-  background: rgba(185, 242, 39, 0.1);
-}
-.income-hero text {
-  display: block;
-}
-.income-hero__top {
-  display: flex;
-  justify-content: space-between;
-}
 .kicker {
   /* IK9W4V 补充：与履约设置一致，kicker 独占一行（DETAILS 在上、提成明细在下） */
   display: block;
@@ -258,49 +210,6 @@ const week = computed(() => {
 /* 主标题独立成行（同首页/我的页写法） */
 .section-title__main {
   display: block;
-}
-.label {
-  font-size: 24rpx;
-  margin-top: 8rpx;
-  opacity: 0.78;
-}
-.bill-tag {
-  height: 48rpx;
-  padding: 6rpx 18rpx;
-  border: 2rpx solid rgba(255, 255, 255, 0.24);
-  border-radius: 999rpx;
-  font-size: 20rpx;
-}
-.amount {
-  font-size: 76rpx;
-  line-height: 1.1;
-  font-weight: 900;
-  margin: 22rpx 0;
-}
-.amount small {
-  font-size: 32rpx;
-  margin-right: 8rpx;
-}
-.trend {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  font-size: 20rpx;
-  opacity: 0.76;
-}
-.trend__bars {
-  height: 48rpx;
-  display: flex;
-  align-items: flex-end;
-  gap: 7rpx;
-}
-.trend__bar {
-  width: 8rpx;
-  border-radius: 8rpx;
-  background: $lime;
-}
-.trend__bar--dim {
-  opacity: 0.35;
 }
 .breakdown {
   display: grid;
@@ -334,88 +243,12 @@ const week = computed(() => {
 .green {
   color: $primary;
 }
-.retry {
-  text-align: center;
-  padding: 120rpx 30rpx;
-}
-.retry__title,
-.retry__sub {
-  display: block;
-}
-.retry__title {
-  font-weight: 900;
-  color: $primary-dark;
-}
-.retry__sub {
-  font-size: 21rpx;
-  color: $muted;
-  margin-top: 8rpx;
-}
-/* 提成明细（IK9W4V）：与履约设置 menu 同构——单卡、分隔线、图标格 */
-.records {
-  padding: 2rpx 24rpx;
-}
-.record {
-  min-height: 110rpx;
-  display: flex;
-  align-items: center;
-  gap: 18rpx;
-  border-bottom: 2rpx solid $line;
-}
-.records > view:last-child {
-  border-bottom: none;
-}
-.record__icon {
-  width: 64rpx;
-  height: 64rpx;
-  border-radius: 19rpx;
-  background: $soft;
-  display: grid;
-  place-items: center;
-  color: $primary-dark;
-  font-size: 30rpx;
-  font-weight: 900;
-}
-.record__icon:before {
-  content: "¥";
-}
-.records__empty {
-  padding: 70rpx 0;
-  text-align: center;
-  color: $muted;
-  font-size: 24rpx;
-}
-.record__content {
-  flex: 1;
-}
-.record text {
-  display: block;
-}
-.record__title {
-  font-weight: 800;
-}
-.record .muted {
-  font-size: 20rpx;
-  margin-top: 5rpx;
-}
-.money {
-  color: $primary-dark;
-  font-size: 30rpx;
-  font-weight: 900;
-}
-/* 退款冲回（道哥 2026-10-26）：负向调整独立观感——橙字+橙底图标，一眼区分 */
-.money--neg {
-  color: #c85a22;
-}
-.record__icon--neg {
-  background: rgba(200, 90, 34, 0.12);
-}
 .income-skeleton__hero,
 .income-skeleton__break,
 .income-skeleton__record {
   border-radius: 38rpx;
   background: linear-gradient(90deg, #edf2ed, #fff, #edf2ed);
-  animation: income-pulse 1.2s infinite;
+  animation: shimmer-pulse 1.2s infinite;
 }
 .income-skeleton__hero {
   height: 300rpx;
@@ -429,10 +262,5 @@ const week = computed(() => {
   height: 102rpx;
   margin-top: 16rpx;
   border-radius: 28rpx;
-}
-@keyframes income-pulse {
-  50% {
-    opacity: 0.55;
-  }
 }
 </style>

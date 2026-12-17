@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { defineComponent, h, ref } from 'vue';
 import { uploadImage } from '../api/upload';
-const props = withDefaults(defineProps<{ modelValue: string[]; max?: number; disabled?: boolean; label?: string }>(), { max: 3, disabled: false, label: '拍照 / 上传' });
+const props = withDefaults(defineProps<{ modelValue: string[]; max?: number; disabled?: boolean; label?: string; theme?: 'night' | 'day' }>(), { max: 3, disabled: false, label: '拍照 / 上传', theme: 'night' });
 const emit = defineEmits<{ (e: 'update:modelValue', value: string[]): void; (e: 'busy', value: boolean): void }>();
 const busy = ref(false);
 async function upload(paths: string[]) {
@@ -23,7 +23,15 @@ async function upload(paths: string[]) {
 function choose() {
   if (busy.value || props.disabled || props.modelValue.length >= props.max) return;
   // #ifndef H5
-  uni.chooseImage({ count: props.max - props.modelValue.length, sizeType: ['compressed'], success: result => upload(Array.isArray(result.tempFilePaths) ? result.tempFilePaths : [result.tempFilePaths]) });
+  uni.chooseImage({
+    count: props.max - props.modelValue.length,
+    sizeType: ['compressed'],
+    success: result => upload(Array.isArray(result.tempFilePaths) ? result.tempFilePaths : [result.tempFilePaths]),
+    fail: (err) => {
+      const msg = (err as { errMsg?: string })?.errMsg ?? '';
+      if (msg && !/cancel/i.test(msg)) uni.showToast({ title: `无法选择照片：${msg.replace(/^chooseImage:fail\s*/, '')}`, icon: 'none', duration: 3000 });
+    },
+  });
   // #endif
 }
 // #ifdef H5
@@ -41,7 +49,7 @@ const NativeImageInput = defineComponent({
 // #endif
 </script>
 <template>
-  <view class="proof-picker" :class="{ 'proof-picker--disabled': disabled || busy }" role="button" @tap="choose">
+  <view class="proof-picker" :class="{ 'proof-picker--disabled': disabled || busy, 'proof-picker--day': theme === 'day' }" role="button" @tap="choose">
     <text>{{ busy ? '上传中…' : label }}</text>
     <!-- #ifdef H5 -->
     <NativeImageInput :disabled="disabled || busy || modelValue.length >= max" />
@@ -50,5 +58,6 @@ const NativeImageInput = defineComponent({
 </template>
 <style scoped>
 .proof-picker { position: relative; display: flex; align-items: center; justify-content: center; min-height: 44px; min-width: 44px; box-sizing: border-box; padding: 18rpx 24rpx; border: 1px dashed rgba(255,226,160,.35); border-radius: 20rpx; color: #f3dc9d; background: rgba(217,231,174,.055); font-size: 26rpx; line-height: 1.4; text-align: center; }
+.proof-picker--day { width: 140rpx; height: 140rpx; padding: 8rpx; border: 2rpx dashed #dce7df; border-radius: 18rpx; color: #073f2d; background: #f1f5f1; font-size: 24rpx; font-weight: 800; }
 .proof-picker--disabled { opacity: .55; }
 </style>

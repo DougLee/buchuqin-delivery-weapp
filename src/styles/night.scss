@@ -39,6 +39,16 @@ $nb-hero-border: 1px solid rgba(210, 235, 171, 0.28);
 
 /* 深色页面公共原子类：夜宵页统一复用，少写重复选择器 */
 @mixin nb-page {
+  --retry-title-color: #{$nb-text};
+  --retry-sub-color: #{$nb-text-sub};
+  --ledger-border: 1px solid rgba(255, 255, 255, 0.06);
+  --ledger-icon-bg: rgba(74, 222, 128, 0.1);
+  --ledger-icon-color: #{$nb-success};
+  --ledger-money: #{$nb-success};
+  --ledger-neg-bg: rgba(251, 146, 60, 0.12);
+  --ledger-neg-color: #fb923c;
+  --ledger-title: #{$nb-text};
+  --ledger-muted: #{$nb-text-sub};
   background: $nb-aurora;
   background-size: auto, auto, 28px 28px, auto;
   color: $nb-text;

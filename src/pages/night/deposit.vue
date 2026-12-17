@@ -7,7 +7,9 @@ import { ApiError } from "../../api/request";
 import { useSessionStore, isBindRequired } from "../../stores/session";
 import { fenToYuan } from "../../utils/money";
 import { formatShort } from "../../utils/datetime";
+import { mergeById } from "../../utils/pagination";
 import { nightDepositTxnView, startDepositPay } from "../../utils/night";
+import IncomeTrendCard from "../../components/IncomeTrendCard.vue";
 import type {
   NightDepositDetail,
   NightDepositTiers,
@@ -85,8 +87,7 @@ async function loadMore() {
   try {
     const next = await api.nightDeposit(current.page + 1);
     if (generation !== loadGeneration) return;
-    const seen = new Set(current.txns.map(row => row.id));
-    data.value = { ...next, txns: [...current.txns, ...next.txns.filter(row => !seen.has(row.id))] };
+    data.value = { ...next, txns: mergeById(current.txns, next.txns) };
   } catch { uni.showToast({ title: '加载失败，可点击重试', icon: 'none' }); }
   finally { moreLoading.value = false; }
 }
@@ -182,13 +183,13 @@ function txnView(type: string) {
     </view>
 
     <template v-else-if="data">
-      <view class="hero">
-        <view class="hero__glow"></view>
-        <text class="hero__kicker">DEPOSIT</text>
-        <text class="hero__label">押金余额（进货额度基准）</text>
-        <text class="hero__amount"><small>¥</small>{{ balance }}</text>
-        <text class="hero__hint">{{ nextTierLine }}</text>
-      </view>
+      <IncomeTrendCard
+        theme="night"
+        kicker="DEPOSIT"
+        label="押金余额（进货额度基准）"
+        :amount="balance"
+        :trend-text="nextTierLine"
+      />
 
       <!-- 轮询超时未确认到账：保留确认入口（查单兜底），不留死路 -->
       <view
@@ -203,7 +204,7 @@ function txnView(type: string) {
       <view v-if="tiers" class="tiers card">
         <text class="tiers__head">押金档位（按档递增）</text>
         <view
-          v-for="(t, i) in tiers.tiers"
+          v-for="t in tiers.tiers"
           :key="t.tier"
           class="tier"
           :class="{ 'tier--next': selectedTier === t.tier }"
@@ -269,80 +270,13 @@ function txnView(type: string) {
 @import "../../styles/night.scss";
 .deposit-page {
   @include nb-page;
+  --ledger-icon-bg: rgba(255, 215, 94, 0.12);
+  --ledger-icon-color: #{$nb-gold};
 }
 .more-records { min-height: 88rpx; background: transparent; color: $nb-gold; font-size: 24rpx; }
 /* 全局 .card 深色覆盖 */
 .deposit-page .card {
   @include nb-card;
-}
-.retry {
-  text-align: center;
-  padding: 120rpx 30rpx;
-}
-.retry__title,
-.retry__sub {
-  display: block;
-}
-.retry__title {
-  font-weight: 900;
-  color: $nb-text;
-}
-.retry__sub {
-  font-size: 21rpx;
-  color: $nb-text-sub;
-  margin-top: 8rpx;
-}
-/* hero 暗绿渐变（V4 token） */
-.hero {
-  @include nb-hero;
-  position: relative;
-  overflow: hidden;
-  padding: 36rpx;
-  border-radius: 38rpx;
-  color: #fff;
-}
-.hero__glow {
-  position: absolute;
-  width: 230rpx;
-  height: 230rpx;
-  border-radius: 50%;
-  right: -80rpx;
-  bottom: -110rpx;
-  @include nb-halo;
-}
-.hero__kicker,
-.hero__label,
-.hero__amount,
-.hero__hint {
-  display: block;
-  position: relative;
-}
-.hero__kicker {
-  font-size: 20rpx;
-  letter-spacing: 3rpx;
-  color: $nb-success;
-  font-weight: 900;
-}
-.hero__label {
-  font-size: 24rpx;
-  margin-top: 10rpx;
-  opacity: 0.78;
-}
-.hero__amount {
-  font-size: 76rpx;
-  line-height: 1.1;
-  font-weight: 600;
-  margin: 20rpx 0;
-  color: $nb-gold;
-  font-variant-numeric: tabular-nums;
-}
-.hero__amount small {
-  font-size: 32rpx;
-  margin-right: 8rpx;
-}
-.hero__hint {
-  font-size: 21rpx;
-  opacity: 0.72;
 }
 /* 确认到账条：金黄警示（V4 cd 同语义） */
 .checking {
@@ -468,70 +402,12 @@ function txnView(type: string) {
 }
 .records {
   margin-top: 18rpx;
-  padding: 2rpx 24rpx;
-}
-.record {
-  min-height: 110rpx;
-  display: flex;
-  align-items: center;
-  gap: 18rpx;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
-}
-.records > .record:last-child {
-  border-bottom: none;
-}
-.record__icon {
-  width: 64rpx;
-  height: 64rpx;
-  border-radius: 19rpx;
-  background: rgba(255, 215, 94, 0.12);
-  display: grid;
-  place-items: center;
-  color: $nb-gold;
-  font-size: 30rpx;
-  font-weight: 900;
-}
-.record__icon:before {
-  content: "¥";
-}
-.record__icon--neg {
-  background: rgba(251, 146, 60, 0.12);
-  color: #fb923c;
-}
-.record__content {
-  flex: 1;
-}
-.record__title {
-  display: block;
-  font-weight: 800;
-  color: $nb-text;
-}
-.record .muted {
-  display: block;
-  font-size: 20rpx;
-  margin-top: 5rpx;
-  color: $nb-text-sub;
-}
-.money {
-  color: $nb-success;
-  font-size: 30rpx;
-  font-weight: 900;
-  font-variant-numeric: tabular-nums;
-}
-.money--neg {
-  color: #fb923c;
-}
-.records__empty {
-  padding: 70rpx 0;
-  text-align: center;
-  color: $nb-text-sub;
-  font-size: 24rpx;
 }
 .deposit-skeleton__hero,
 .deposit-skeleton__row {
   border-radius: 38rpx;
   background: linear-gradient(90deg, #121a15, #1a241d, #121a15);
-  animation: deposit-pulse 1.2s infinite;
+  animation: shimmer-pulse 1.2s infinite;
 }
 .deposit-skeleton__hero {
   height: 300rpx;
@@ -540,11 +416,6 @@ function txnView(type: string) {
   height: 102rpx;
   margin-top: 16rpx;
   border-radius: 28rpx;
-}
-@keyframes deposit-pulse {
-  50% {
-    opacity: 0.55;
-  }
 }
 </style>
 

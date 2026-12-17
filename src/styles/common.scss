@@ -1,0 +1,119 @@
+@import "./theme.scss";
+
+/* 全局统一错误/重试态（11 页复用；夜宵页通过 --retry-* 变量覆写深色） */
+.retry {
+  text-align: center;
+  padding: 120rpx 30rpx;
+}
+.retry__title,
+.retry__sub {
+  display: block;
+}
+.retry__title {
+  font-weight: 900;
+  color: var(--retry-title-color, $primary-dark);
+}
+.retry__sub {
+  font-size: 21rpx;
+  color: var(--retry-sub-color, $muted);
+  margin-top: 8rpx;
+}
+
+/* 全局骨架屏呼吸动画（13 页复用） */
+@keyframes shimmer-pulse {
+  50% {
+    opacity: 0.55;
+  }
+}
+
+/* 楼栋性别徽标（首页/任务列表/任务详情复用） */
+.gender-tag {
+  display: inline-block;
+  margin-left: 8rpx;
+  padding: 2rpx 12rpx;
+  border-radius: 8rpx;
+  font-size: 20rpx;
+  font-weight: 700;
+  vertical-align: middle;
+}
+.gender-tag--male {
+  background: #e8f1fd;
+  color: #2563eb;
+}
+.gender-tag--female {
+  background: #fdeef3;
+  color: #db2777;
+}
+.gender-tag--mixed {
+  background: #eef1ef;
+  color: #667069;
+}
+
+/* 共享账本流水行（白天收入 / 夜宵收入 / 押金流水复用，夜宵页通过 --ledger-* 覆写） */
+.records {
+  padding: 2rpx 24rpx;
+}
+.record {
+  min-height: 110rpx;
+  display: flex;
+  align-items: center;
+  gap: 18rpx;
+  border-bottom: var(--ledger-border, 2rpx solid $line);
+}
+.records > .record:last-child {
+  border-bottom: none;
+}
+.record__icon {
+  flex: none;
+  width: 64rpx;
+  height: 64rpx;
+  border-radius: 19rpx;
+  background: var(--ledger-icon-bg, $soft);
+  display: grid;
+  place-items: center;
+  color: var(--ledger-icon-color, $primary-dark);
+  font-size: 30rpx;
+  font-weight: 900;
+}
+.record__icon:before {
+  content: "¥";
+}
+.record__icon--neg {
+  background: var(--ledger-neg-bg, rgba(200, 90, 34, 0.12));
+  color: var(--ledger-neg-color, #c85a22);
+}
+.records__empty {
+  padding: 70rpx 0;
+  text-align: center;
+  color: var(--ledger-muted, $muted);
+  font-size: 24rpx;
+}
+.record__content {
+  flex: 1;
+  min-width: 0;
+}
+.record text {
+  display: block;
+}
+.record__title {
+  font-weight: 800;
+  color: var(--ledger-title, inherit);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.record .muted {
+  font-size: 20rpx;
+  margin-top: 5rpx;
+  color: var(--ledger-muted, $muted);
+}
+.money {
+  flex: none;
+  color: var(--ledger-money, $primary-dark);
+  font-size: 30rpx;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+}
+.money--neg {
+  color: var(--ledger-neg-color, #c85a22);
+}

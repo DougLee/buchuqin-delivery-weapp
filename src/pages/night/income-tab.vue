@@ -7,6 +7,8 @@ import { api } from "../../api";
 import { useSessionStore, isBindRequired } from "../../stores/session";
 import { fenToYuan } from "../../utils/money";
 import { formatShort } from "../../utils/datetime";
+import { mergeById } from "../../utils/pagination";
+import IncomeTrendCard from "../../components/IncomeTrendCard.vue";
 import NightTabBar from "../../components/NightTabBar.vue";
 import type { NightIncome } from "../../types";
 
@@ -103,7 +105,7 @@ async function load(append = false) {
     campusEnabled.value = ctx.nightEnabled === true;
     const result = await api.nightIncome(month.value || undefined, statusFilter.value, isAppend ? (income.value?.page ?? 0) + 1 : 1);
     if (current !== generation || scope !== businessScopeKey(currentBizContext())) return;
-    if (isAppend && income.value) result.items = [...income.value.items, ...result.items.filter(item => !income.value!.items.some(old => old.id === item.id))];
+    if (isAppend && income.value) result.items = mergeById(income.value.items, result.items);
     income.value = result;
     month.value = result.month;
   } catch (e) {
@@ -113,7 +115,7 @@ async function load(append = false) {
   } finally { if (current === generation) { loading.value = false; moreLoading.value = false; } }
 }
 onPullDownRefresh(async () => { await load(); uni.stopPullDownRefresh(); });
-function onMonthChange(e: { detail: { value: string } }) { month.value = e.detail.value; void load(); }
+function onMonthChange(value: string) { month.value = value; void load(); }
 function changeStatus(value: string) { statusFilter.value = value; void load(); }
 
 /* ---------- 账本逐笔展示，佣金与配送费分列，退款冲回单独留痕 ---------- */
@@ -188,43 +190,18 @@ onUnmounted(() => { ++generation; uni.$off("business:context", scopeChanged); })
     </view>
   </view>
   <view v-else-if="income" class="page income-page"
-    ><!-- income-hero（白天同构）：NIGHT INCOME kicker / 月份 picker /
-        大金额（夜宵待结算口径，金黄）/ 近 7 日柱状（夜宵流水聚合） -->
-    <view class="income-hero"
-      ><view class="income-hero__top"
-        ><view
-          ><text class="kicker">NIGHT INCOME</text
-          ><text class="label">{{
-            isCurrent ? "夜宵收入 · 本月待结算" : "夜宵收入 · 所选月待结算"
-          }}</text></view
-        ><!-- 按营业日归属月份查询 -->
-<picker
-          class="month-picker"
-          mode="date"
-          fields="month"
-          :value="month"
-          :end="nowMonth()"
-          aria-label="选择收入月份"
-          @change="onMonthChange"
-          ><view class="bill-tag">
-            <text class="bill-tag__month">{{ month }}</text>
-            <view class="bill-tag__chevron" aria-hidden="true"></view>
-          </view></picker
-        ></view
-      ><text class="amount"><small>¥</small>{{ fenToYuan(pendingAmount) }}</text
-      ><view class="trend"
-        ><!-- 柱状按所选月份的完整日汇总绘制，不依赖分页 -->
-<view class="trend__bars"
-          ><view
-            v-for="d in week.days"
-            :key="d.label"
-            class="trend__bar"
-            :class="{ 'trend__bar--dim': !d.count }"
-            :style="{ height: d.height + 'px' }"
-          ></view></view
-        ><text>{{ week.total ? weekLine : "所选月份近7日暂无确认收入" }}</text></view
-      ></view
-    ><!-- breakdown 明细卡（白天三列同构）：佣金/配送费分列，退款冲回橙红 -->
+    ><IncomeTrendCard
+      theme="night"
+      show-orbit
+      kicker="NIGHT INCOME"
+      :label="isCurrent ? '夜宵收入 · 本月待结算' : '夜宵收入 · 所选月待结算'"
+      :amount="fenToYuan(pendingAmount)"
+      :month="month"
+      :month-end="nowMonth()"
+      :bars="week.days"
+      :trend-text="week.total ? weekLine : '所选月份近7日暂无确认收入'"
+      @month-change="onMonthChange"
+    /><!-- breakdown 明细卡（白天三列同构）：佣金/配送费分列，退款冲回橙红 -->
     <view class="breakdown card"
       ><view
         ><text>确认佣金</text
@@ -291,43 +268,6 @@ onUnmounted(() => { ++generation; uni.$off("business:context", scopeChanged); })
 .income-page .muted {
   color: $nb-text-sub;
 }
-/* income-hero（白天同构）：暗绿描边渐变 */
-.income-hero {
-  @include nb-hero;
-  position: relative;
-  overflow: hidden;
-  padding: 36rpx;
-  border-radius: 38rpx;
-}
-.income-hero:after {
-  content: "";
-  position: absolute;
-  width: 230rpx;
-  height: 230rpx;
-  border-radius: 50%;
-  right: -80rpx;
-  bottom: -110rpx;
-  @include nb-halo;
-}
-.income-hero:before {
-  content: "";
-  position: absolute;
-  right: -60rpx;
-  bottom: -100rpx;
-  width: 350rpx;
-  height: 230rpx;
-  border: 1px solid rgba(223, 228, 162, 0.14);
-  border-radius: 50%;
-  transform: rotate(-32deg);
-  pointer-events: none;
-}
-.income-hero text {
-  display: block;
-}
-.income-hero__top {
-  display: flex;
-  justify-content: space-between;
-}
 .kicker {
   /* 白天同构：kicker 独占一行（DETAILS 在上、夜宵流水在下） */
   display: block;
@@ -339,88 +279,6 @@ onUnmounted(() => { ++generation; uni.$off("business:context", scopeChanged); })
 /* 主标题独立成行（同白天写法） */
 .section-title__main {
   display: block;
-}
-.label {
-  font-size: 24rpx;
-  margin-top: 8rpx;
-  opacity: 0.78;
-}
-/* 点击区域保留 44px，视觉胶囊更轻；箭头独立成行内 flex 子项。 */
-.month-picker {
-  flex: none;
-  display: flex;
-  align-items: center;
-  align-self: flex-start;
-  min-height: 44px;
-  cursor: pointer;
-}
-.bill-tag {
-  min-height: 64rpx;
-  padding: 10rpx 20rpx;
-  gap: 16rpx;
-  border: 1px solid rgba(210, 235, 171, 0.22);
-  border-radius: 999rpx;
-  background: rgba(210, 235, 171, 0.06);
-  font-size: 22rpx;
-  color: $nb-text-soft;
-  display: inline-flex;
-  align-items: center;
-  white-space: nowrap;
-}
-.bill-tag__month {
-  line-height: 1.3;
-  font-variant-numeric: tabular-nums;
-}
-.bill-tag__chevron {
-  flex: none;
-  width: 10rpx;
-  height: 10rpx;
-  margin-top: -5rpx;
-  border-right: 1.5px solid currentColor;
-  border-bottom: 1.5px solid currentColor;
-  border-radius: 1px;
-  transform: rotate(45deg);
-  opacity: 0.75;
-}
-.amount {
-  display: block;
-  font-size: 76rpx;
-  line-height: 1.1;
-  font-weight: 600;
-  margin: 22rpx 0;
-  color: $nb-gold;
-  font-variant-numeric: tabular-nums;
-}
-.amount small {
-  font-size: 32rpx;
-  margin-right: 8rpx;
-}
-/* 近 7 日柱状（白天 trend 同构）：金黄柱 + 弱柱 */
-.trend {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  font-size: 20rpx;
-  opacity: 0.86;
-}
-.trend text {
-  color: $nb-text-sub;
-}
-.trend__bars {
-  height: 48px;
-  display: flex;
-  align-items: flex-end;
-  gap: 12rpx;
-  flex: none;
-  margin-right: 20rpx;
-}
-.trend__bar {
-  width: 12rpx;
-  border-radius: 8rpx;
-  background: $nb-gold;
-}
-.trend__bar--dim {
-  opacity: 0.3;
 }
 /* breakdown 三列（白天同构）：佣金/配送费/退款冲回 */
 .breakdown {
@@ -459,98 +317,13 @@ onUnmounted(() => { ++generation; uni.$off("business:context", scopeChanged); })
 .income-page .section-title__sub {
   color: $nb-text-sub;
 }
-/* 错误/游客态（白天 retry 同构，深色） */
-.retry {
-  text-align: center;
-  padding: 120rpx 30rpx;
-}
-.retry__title,
-.retry__sub {
-  display: block;
-}
-.retry__title {
-  font-weight: 900;
-  color: $nb-text;
-}
-.retry__sub {
-  font-size: 21rpx;
-  color: $nb-text-sub;
-  margin-top: 8rpx;
-}
-/* records 流水列表（白天同构：单卡、分隔线、图标格） */
-.records {
-  padding: 2rpx 24rpx;
-}
-.record {
-  min-height: 110rpx;
-  display: flex;
-  align-items: center;
-  gap: 18rpx;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
-}
-.records > view:last-child {
-  border-bottom: none;
-}
-.record__icon {
-  width: 64rpx;
-  height: 64rpx;
-  border-radius: 19rpx;
-  background: rgba(74, 222, 128, 0.1);
-  display: grid;
-  place-items: center;
-  color: $nb-success;
-  font-size: 30rpx;
-  font-weight: 900;
-}
-.record__icon:before {
-  content: "¥";
-}
-.records__empty {
-  padding: 70rpx 0;
-  text-align: center;
-  color: $nb-text-sub;
-  font-size: 24rpx;
-}
-.record__content {
-  flex: 1;
-  min-width: 0;
-}
-.record text {
-  display: block;
-}
-.record__title {
-  font-weight: 800;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.record .muted {
-  font-size: 20rpx;
-  margin-top: 5rpx;
-}
-.money {
-  flex: none;
-  color: $nb-success;
-  font-size: 30rpx;
-  font-weight: 900;
-  font-variant-numeric: tabular-nums;
-}
-/* 退款冲回（白天 money--neg 同构）：负向独立观感——橙红一眼区分 */
-.money--neg {
-  color: #fb923c;
-}
-/* 退款冲回行图标：橙红 */
-.record__icon--neg {
-  background: rgba(251, 146, 60, 0.12);
-  color: #fb923c;
-}
 /* 骨架（白天 income-skeleton 同构，深色 shimmer） */
 .income-skeleton__hero,
 .income-skeleton__break,
 .income-skeleton__record {
   border-radius: 38rpx;
   background: linear-gradient(90deg, #121a15, #1a241d, #121a15);
-  animation: income-pulse 1.2s infinite;
+  animation: shimmer-pulse 1.2s infinite;
 }
 .income-skeleton__hero {
   height: 300rpx;
@@ -564,10 +337,5 @@ onUnmounted(() => { ++generation; uni.$off("business:context", scopeChanged); })
   height: 102rpx;
   margin-top: 16rpx;
   border-radius: 28rpx;
-}
-@keyframes income-pulse {
-  50% {
-    opacity: 0.55;
-  }
 }
 </style>

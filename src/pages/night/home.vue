@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from "vue";
+import { computed, onUnmounted, ref } from "vue";
 import { onHide, onPullDownRefresh, onShow } from "@dcloudio/uni-app";
 import { api } from "../../api";
 import { useSessionStore, isBindRequired } from "../../stores/session";
 import { fenToYuan } from "../../utils/money";
 import { nightStoreStatusText } from "../../utils/night";
+import { confirmModal } from "../../utils/confirm";
+import { useOrderCountdown } from "../../composables/useCountdown";
 import { canManageNightStore, currentBizContext, ensureNightCampus, nightTabGuard, switchNightTab } from "../../utils/nightMode";
 import { businessScopeKey } from "../../utils/workspaceScope";
 import NightTabBar from "../../components/NightTabBar.vue";
@@ -190,18 +192,14 @@ async function confirmClose(): Promise<boolean> {
   } catch {
     todo = 0; // 查待办失败不拦打烊，仅降级为无单文案
   }
-  return new Promise((resolve) =>
-    uni.showModal({
-      title: "确认打烊",
-      content: todo
-        ? `还有 ${todo} 个未完订单，打烊后今晚不再接新单，已付订单请继续配送；剩货留存，次日场次可继续售卖。`
-        : "打烊后今晚不再接新单；剩货留存，次日场次可继续售卖。",
-      confirmText: "打烊",
-      cancelText: '继续营业',
-      success: (r) => resolve(!!r.confirm),
-      fail: () => resolve(false),
-    }),
-  );
+  return confirmModal({
+    title: "确认打烊",
+    content: todo
+      ? `还有 ${todo} 个未完订单，打烊后今晚不再接新单，已付订单请继续配送；剩货留存，次日场次可继续售卖。`
+      : "打烊后今晚不再接新单；剩货留存，次日场次可继续售卖。",
+    confirmText: "打烊",
+    cancelText: "继续营业",
+  });
 }
 
 /* ---------- 预览卡接单（与订单页 accept 同口径：接完整页重拉纠偏） ---------- */
@@ -224,35 +222,8 @@ async function acceptPreview() {
 }
 
 /** 接单倒计时徽章（预览卡 meta 格）：同订单页口径，仅待接单且有 timeoutAt 时启用计时 */
-const nowTick = ref(Date.now());
-let tickTimer: ReturnType<typeof setInterval> | undefined;
-const previewNeedsTick = computed(
-  () => preview.value?.status === "pending-accept" && Boolean(preview.value.timeoutAt),
-);
-function startTick() {
-  nowTick.value = Date.now();
-  if (!tickTimer)
-    tickTimer = setInterval(() => (nowTick.value = Date.now()), 1000);
-}
-function stopTick() {
-  if (tickTimer) clearInterval(tickTimer);
-  tickTimer = undefined;
-}
-function syncTick() {
-  if (pageVisible.value && previewNeedsTick.value) startTick();
-  else stopTick();
-}
-watch([pageVisible, previewNeedsTick], syncTick);
-const previewCountdown = computed(() => {
-  const o = preview.value;
-  if (!o || o.status !== "pending-accept" || !o.timeoutAt) return "";
-  const rest = new Date(o.timeoutAt).getTime() - nowTick.value;
-  if (Number.isNaN(rest)) return "";
-  if (rest <= 0) return "已超时";
-  const m = Math.floor(rest / 60000);
-  const s = Math.floor((rest % 60000) / 1000);
-  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
-});
+const { countdown: previewCountdown, sync: syncTick, stop: stopTick } =
+  useOrderCountdown(preview, pageVisible);
 /** 预览卡商品件数合计 */
 const previewCount = computed(() =>
   preview.value
@@ -502,6 +473,8 @@ onPullDownRefresh(async () => {
 @import "../../styles/night.scss";
 /* 翡翠夜色：实色卡面保证文字对比，独立装饰层仅动画 transform。 */
 .night-home {
+  --retry-title-color: #{$nb-text};
+  --retry-sub-color: #{$nb-text-sub};
   position: relative;
   background:
     radial-gradient(ellipse at 0% 0%, rgba(53, 113, 76, 0.34), transparent 54%),
@@ -1108,23 +1081,9 @@ onPullDownRefresh(async () => {
   line-height: 1.7;
   color: $nb-home-muted;
 }
-/* ---------- 错误/游客态（白天 retry 同构，深色） ---------- */
+/* ---------- 错误/游客态（复用全局 .retry，微调内边距） ---------- */
 .retry {
-  text-align: center;
   padding: 90rpx 30rpx;
-}
-.retry__title,
-.retry__sub {
-  display: block;
-}
-.retry__title {
-  font-weight: 900;
-  color: $nb-text;
-}
-.retry__sub {
-  font-size: 21rpx;
-  color: $nb-text-sub;
-  margin-top: 8rpx;
 }
 /* 首屏骨架（白天 home-skeleton 同构，深色 shimmer） */
 .home-skeleton__hero,
@@ -1132,7 +1091,7 @@ onPullDownRefresh(async () => {
 .home-skeleton__task {
   border-radius: 36rpx;
   background: linear-gradient(90deg, #121a15, #1a241d, #121a15);
-  animation: home-pulse 1.2s infinite;
+  animation: shimmer-pulse 1.2s infinite;
 }
 .home-skeleton__hero {
   height: 240rpx;
@@ -1144,11 +1103,6 @@ onPullDownRefresh(async () => {
 .home-skeleton__task {
   height: 240rpx;
   margin-top: 20rpx;
-}
-@keyframes home-pulse {
-  50% {
-    opacity: 0.55;
-  }
 }
 @keyframes jade-drift {
   from { transform: translate3d(-3%, -2%, 0); }

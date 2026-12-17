@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from "vue";
+import { onUnmounted, ref } from "vue";
 import ProofImagePicker from '../../components/ProofImagePicker.vue';
 import { onHide, onLoad, onShow } from "@dcloudio/uni-app";
 import { nightHistoryContext } from "../../utils/nightMode";
+import { useOrderCountdown } from "../../composables/useCountdown";
 import { api } from "../../api";
 import { useSessionStore, isBindRequired } from "../../stores/session";
 import { fenToYuan } from "../../utils/money";
@@ -27,26 +28,12 @@ const images = ref<string[]>([]);
 const uploading = ref(false);
 
 /* ---------- 接单倒计时（IKSZF5）：待接单时 hero 显示剩余时间 ---------- */
-const nowTick = ref(Date.now());
 const pageVisible = ref(false);
-let tickTimer: ReturnType<typeof setInterval> | undefined;
-const needsTick = computed(
-  () => order.value?.status === "pending-accept" && Boolean(order.value.timeoutAt),
+const { countdown, sync: syncTick, stop: stopTick } = useOrderCountdown(
+  order,
+  pageVisible,
+  { prefix: "接单剩余 ", timeoutText: "接单已超时，请尽快处理" },
 );
-function startTick() {
-  nowTick.value = Date.now();
-  if (!tickTimer)
-    tickTimer = setInterval(() => (nowTick.value = Date.now()), 1000);
-}
-function stopTick() {
-  if (tickTimer) clearInterval(tickTimer);
-  tickTimer = undefined;
-}
-function syncTick() {
-  if (pageVisible.value && needsTick.value) startTick();
-  else stopTick();
-}
-watch([pageVisible, needsTick], syncTick);
 onHide(() => {
   pageVisible.value = false;
   stopTick();
@@ -54,16 +41,6 @@ onHide(() => {
 onUnmounted(() => {
   pageVisible.value = false;
   stopTick();
-});
-const countdown = computed(() => {
-  const o = order.value;
-  if (!o || o.status !== "pending-accept" || !o.timeoutAt) return "";
-  const rest = new Date(o.timeoutAt).getTime() - nowTick.value;
-  if (Number.isNaN(rest)) return "";
-  if (rest <= 0) return "接单已超时，请尽快处理";
-  const m = Math.floor(rest / 60000);
-  const s = Math.floor((rest % 60000) / 1000);
-  return `接单剩余 ${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 });
 
 async function load() {
@@ -319,23 +296,6 @@ function rateText(rate: number | null | undefined): string {
 .proof-item image, .proof-thumb { width:160rpx; height:160rpx; border-radius:18rpx; }
 .proof-item button { min-height:88rpx; margin:0; font-size:26rpx; color:$nb-text; background:rgba(255,255,255,.08); border:none; display:flex; align-items:center; justify-content:center; }
 .proof-item button::after { border:none; }
-.retry {
-  text-align: center;
-  padding: 120rpx 30rpx;
-}
-.retry__title,
-.retry__sub {
-  display: block;
-}
-.retry__title {
-  font-weight: 900;
-  color: $nb-text;
-}
-.retry__sub {
-  font-size: 21rpx;
-  color: $nb-text-sub;
-  margin-top: 8rpx;
-}
 /* 状态头：暗绿渐变 + 细描边（V4 token） */
 .hero {
   @include nb-hero;
@@ -624,7 +584,7 @@ function rateText(rate: number | null | undefined): string {
 .detail-skeleton__block {
   border-radius: 38rpx;
   background: linear-gradient(90deg, #121a15, #1a241d, #121a15);
-  animation: detail-pulse 1.2s infinite;
+  animation: shimmer-pulse 1.2s infinite;
 }
 .detail-skeleton__hero {
   height: 240rpx;
@@ -632,11 +592,6 @@ function rateText(rate: number | null | undefined): string {
 .detail-skeleton__block {
   height: 220rpx;
   margin-top: 22rpx;
-}
-@keyframes detail-pulse {
-  50% {
-    opacity: 0.55;
-  }
 }
 </style>
 

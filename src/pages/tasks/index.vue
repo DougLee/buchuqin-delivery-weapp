@@ -10,12 +10,13 @@ import {
 import { api } from "../../api";
 import { isRetryable } from "../../api/request";
 import { useSessionStore, isBindRequired } from "../../stores/session";
-import { fenToYuan } from "../../utils/money";
 import { quickAction } from "../../utils/task-actions";
+import { mergeById } from "../../utils/pagination";
 import { isManagerRole, type Task } from "../../types";
 /* V4 夜宵模式守卫：night 模式 reLaunch 夜宵订单页（接口异常兜底 day 不影响本页） */
 import { currentBizContext, dayTabGuard } from "../../utils/nightMode";
 import { businessScopeKey } from "../../utils/workspaceScope";
+import DayTaskCard from "../../components/DayTaskCard.vue";
 const session = useSessionStore(),
   items = ref<Task[]>([]),
   // 默认选中抢单池（道哥 2026-09-08）：骑手最关心待抢单；楼长无池回退全部
@@ -159,7 +160,7 @@ onReachBottom(async () => {
   try {
     const result = await api.tasksPage(active.value, page.value + 1, 20, buildingId.value);
     if (!currentRequest(id)) return;
-    items.value = [...items.value, ...result.items];
+    items.value = mergeById(items.value, result.items);
     total.value = result.total;
     page.value++;
   } catch {
@@ -252,7 +253,26 @@ async function grab(task: Task) {
 }
 /** 列表行快捷操作（IKBW0H）：标准下一步一键完成；需拍照/弹窗的（交接/送达）
  *  跳详情走既有流程。抢单池已有 grab 流程，不在此覆盖。 */
-const qaOf = (task: Task) => quickAction(task);
+function cardActionLabel(task: Task): string | undefined {
+  if (active.value === "pool") {
+    return grabbing.value === task.id ? "开始配送中…" : "开始配送";
+  }
+  const qa = quickAction(task);
+  if (!qa) return undefined;
+  return acting.value === task.id ? "处理中…" : qa.label;
+}
+function cardActionDisabled(task: Task): boolean {
+  return active.value === "pool"
+    ? grabbing.value === task.id
+    : acting.value === task.id;
+}
+function onCardAction(task: Task) {
+  if (active.value === "pool") void grab(task);
+  else void runAction(task);
+}
+function openTask(task: Task) {
+  uni.navigateTo({ url: `/pages/task/detail?id=${task.id}` });
+}
 async function runAction(task: Task) {
   const qa = quickAction(task);
   const owner = scope;
@@ -361,78 +381,17 @@ const goLogin = () => uni.navigateTo({ url: "/pages/login/index" });
       ><text class="empty__sub">新任务会自动出现在这里</text></view
     >
     <template v-else>
-      <view
+      <DayTaskCard
         v-for="(task, index) in items"
         :key="task.id"
-        class="task card"
-        role="button"
-        @tap="uni.navigateTo({ url: `/pages/task/detail?id=${task.id}` })"
-      >
-        <view class="task__top"
-          ><view class="sequence">{{
-            String(index + 1).padStart(2, "0")
-          }}</view
-          ><view class="head"
-            ><!-- IKA57O：配送单号概念移除，改显订单号 -->
-            <text class="package">{{ task.orderNo }}</text
-            ><text class="status">{{ task.statusText }}</text></view
-          ></view
-        >
-        <view class="route-row"
-          ><!-- 路线点语义：取/送两段显式标注，单图钉不再歧义 -->
-<view class="pin"><view></view></view
-          ><view class="route"
-            ><view class="route__leg"
-              ><text class="route__tag route__tag--to">送</text
-              ><text class="address"
-                >{{ task.building }}<text
-                  class="gender-tag"
-                  :class="`gender-tag--${task.buildingGender || 'mixed'}`"
-                >{{ { male: '男生', female: '女生' }[task.buildingGender || 'mixed'] || '混合' }}</text> · {{ task.floor }} 楼 · {{ task.room }}</text
-              ></view
-            ><view class="route__leg"
-              ><text class="route__tag">取</text
-              ><text class="warehouse">{{ task.warehouse }}</text></view
-            ></view
-          ></view
-        >
-        <view class="meta"
-          ><view
-            ><text>货量</text
-            ><strong>{{ task.itemCount }} 件 / {{ task.weight }}kg</strong></view
-          ><view
-            ><text>模式</text><strong>{{ task.modeText }}</strong></view
-          ><view
-            ><text>预计收入</text
-            ><strong class="money"
-              >¥{{ fenToYuan(task.commission) }}</strong
-            ></view
-          ></view
-        >
-        <!-- IKRSIZ #78：任务卡显示配送员（楼长交接场景可直接知道上家是谁，
-             详情页可拨号） -->
-        <view v-if="task.rider" class="rider-row"
-          ><text>配送员</text><strong>{{ task.rider.name }}</strong></view
-        >
-        <view class="footer"
-          ><!-- 2026-09-07 道哥：时效文案与「模式」格重复（同派生自
-             deliveryMode），删除；footer 只留操作按钮 --><button
-            v-if="active === 'pool'"
-            class="grab-btn"
-            :disabled="grabbing === task.id"
-            @tap.stop="grab(task)"
-          >
-            {{ grabbing === task.id ? "开始配送中…" : "开始配送" }}
-          </button><button
-            v-else-if="qaOf(task)"
-            class="grab-btn"
-            :disabled="acting === task.id"
-            @tap.stop="runAction(task)"
-          >
-            {{ acting === task.id ? "处理中…" : qaOf(task)?.label }}
-          </button><text v-else class="link-chip">查看任务</text></view
-        >
-      </view>
+        :index="index"
+        :task="task"
+        :action-label="cardActionLabel(task)"
+        :action-disabled="cardActionDisabled(task)"
+        fallback-link-label="查看任务"
+        @open="openTask(task)"
+        @action="onCardAction(task)"
+      />
       <!-- 分页脚标（IK9AWX）：抢单池不分页不显示 -->
       <view
         v-if="active !== 'pool' && items.length < total"
@@ -514,198 +473,6 @@ const goLogin = () => uni.navigateTo({ url: "/pages/login/index" });
   color: #fff;
   font-weight: 800;
 }
-.task {
-  padding: 0;
-  margin-bottom: 22rpx;
-  overflow: hidden;
-}
-.task__top {
-  display: grid;
-  grid-template-columns: 80rpx 1fr;
-  align-items: center;
-  border-bottom: 2rpx solid $line;
-}
-.sequence {
-  height: 78rpx;
-  background: $primary-dark;
-  color: $lime;
-  font-size: 28rpx;
-  font-weight: 900;
-  display: grid;
-  place-items: center;
-}
-.head {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 0 24rpx;
-}
-.package {
-  font-size: 22rpx;
-  color: $muted;
-  font-weight: 700;
-}
-.route-row {
-  display: flex;
-  gap: 20rpx;
-  align-items: center;
-  padding: 28rpx;
-}
-.pin {
-  width: 64rpx;
-  height: 64rpx;
-  border-radius: 20rpx;
-  background: $soft;
-  display: grid;
-  place-items: center;
-}
-.pin view {
-  width: 20rpx;
-  height: 20rpx;
-  border: 6rpx solid $primary;
-  border-radius: 50%;
-  position: relative;
-}
-.pin view:after {
-  content: "";
-  position: absolute;
-  bottom: -13rpx;
-  left: 2rpx;
-  border: 5rpx solid transparent;
-  border-top-color: $primary;
-}
-.route {
-  min-width: 0;
-}
-.route__leg {
-  display: flex;
-  align-items: center;
-  gap: 12rpx;
-  min-width: 0;
-}
-.route__leg + .route__leg {
-  margin-top: 8rpx;
-}
-.route__tag {
-  flex: 0 0 auto;
-  font-size: 20rpx;
-  font-weight: 800;
-  color: $muted;
-  background: $soft;
-  border-radius: 10rpx;
-  padding: 2rpx 12rpx;
-}
-.route__tag--to {
-  color: #fff;
-  background: $primary;
-}
-.address,
-.warehouse {
-  display: block;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.address {
-  font-size: 32rpx;
-  font-weight: 900;
-}
-/* IKRMQF：楼栋性别徽标——男寝蓝/女寝粉，mixed 不显示 */
-.gender-tag {
-  display: inline-block;
-  margin-left: 8rpx;
-  padding: 2rpx 12rpx;
-  border-radius: 8rpx;
-  font-size: 20rpx;
-  font-weight: 700;
-  vertical-align: middle;
-}
-.gender-tag--male {
-  background: #e8f1fd;
-  color: #2563eb;
-}
-.gender-tag--female {
-  background: #fdeef3;
-  color: #db2777;
-}
-.gender-tag--mixed {
-  background: #eef1ef;
-  color: #667069;
-}
-.warehouse {
-  font-size: 21rpx;
-  color: $muted;
-}
-.meta {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  margin: 0 28rpx;
-  padding: 20rpx 0;
-  background: #f5f8f5;
-  border-radius: 20rpx;
-}
-/* IKRSIZ #78：配送员一行（楼长交接场景看上家是谁） */
-.rider-row {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin: 16rpx 28rpx 0;
-  padding: 14rpx 20rpx;
-  background: #f5f8f5;
-  border-radius: 16rpx;
-}
-.rider-row text {
-  font-size: 20rpx;
-  color: $muted;
-}
-.rider-row strong {
-  font-size: 22rpx;
-  color: $ink;
-}
-.meta view {
-  text-align: center;
-}
-.meta view + view {
-  border-left: 2rpx solid $line;
-}
-.meta text,
-.meta strong {
-  display: block;
-}
-.meta text {
-  font-size: 20rpx;
-  color: $muted;
-}
-.meta strong {
-  font-size: 22rpx;
-  margin-top: 3rpx;
-}
-.meta .money {
-  color: $primary-dark;
-  font-size: 26rpx;
-}
-.footer {
-  /* 2026-09-07 道哥：操作按钮移到右下角（左侧时效文案已删，无左内容） */
-  display: flex;
-  justify-content: flex-end;
-  align-items: center;
-  padding: 22rpx 28rpx;
-}
-.grab-btn {
-  min-height: 62rpx;
-  margin: 0;
-  padding: 0 36rpx;
-  border-radius: 999rpx;
-  background: $primary-dark;
-  color: $lime;
-  font-size: 24rpx;
-  font-weight: 900;
-  display: flex;
-  align-items: center;
-}
-.grab-btn[disabled] {
-  opacity: 0.6;
-}
 .empty text {
   display: block;
 }
@@ -731,12 +498,7 @@ const goLogin = () => uni.navigateTo({ url: "/pages/login/index" });
   border-radius: 28rpx;
   margin-bottom: 22rpx;
   background: linear-gradient(90deg, #edf2ed, #fff, #edf2ed);
-  animation: tasks-pulse 1.2s infinite;
-}
-@keyframes tasks-pulse {
-  50% {
-    opacity: 0.55;
-  }
+  animation: shimmer-pulse 1.2s infinite;
 }
 
 /* IKRMQF（道哥定稿）：楼栋筛选——按钮常显当前选中，弹层网格一屏看全 */
