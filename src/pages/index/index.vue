@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import { APP_NAME as appName } from "../../config/app";
 import { isManagerRole } from "../../types";
 import { onPullDownRefresh, onShow } from "@dcloudio/uni-app";
@@ -62,9 +62,7 @@ async function load() {
     // 同步调用，点击时不能等网络，只能靠提前预载）
     void ensureTemplate();
     const [d, s] = await Promise.all([
-      api.dashboard(session.role).then((d) => {
-        return d;
-      }),
+      api.dashboard(),
       api.shiftsCurrent(),
     ]);
     data.value = d;
@@ -103,16 +101,6 @@ async function load() {
 const isManager = computed(() =>
   isManagerRole(data.value?.profile.role ?? "fulltime-rider"),
 );
-/** 平均用时（IK8W5V 去演示化）：后端无 averageMinutes 字段时显示"—"，不再硬编码 12 */
-const avgMinutes = computed<number | null>(() => {
-  const v = data.value?.stats.averageMinutes;
-  return typeof v === "number" ? v : null;
-});
-/** 准时率（IK9VF8）：同 averageMinutes 的 null 防御，缺字段显示"—"不带空百分比 */
-const onTimeRate = computed(() => {
-  const v = data.value?.stats.onTimeRate;
-  return typeof v === "number" ? `${v}%` : "—";
-});
 const open = (id: string) =>
   uni.navigateTo({ url: `/pages/task/detail?id=${id}` });
 /** 下拉刷新（IKBW0F）：首页此前无刷新入口 */
@@ -134,7 +122,7 @@ async function runAction(task: Task) {
   }
   acting.value = task.id;
   try {
-    await api.action(session.role, task.id, qa.key, {});
+    await api.action(task.id, qa.key, {});
     uni.showToast({ title: "操作成功", icon: "success" });
   } finally {
     acting.value = null;
@@ -706,18 +694,10 @@ function h5TestLogin(key: keyof typeof H5_TEST_ACCOUNTS | "night") {
   font-weight: 700;
   color: $lime;
 }
-.metric__unit,
-.metric__hint {
-  display: block;
-}
 .metric__unit {
+  display: block;
   font-size: 28rpx;
   font-weight: 800;
-}
-.metric__hint {
-  font-size: 19rpx;
-  opacity: 0.68;
-  margin-top: 5rpx;
 }
 .stats {
   display: grid;
@@ -752,102 +732,6 @@ function h5TestLogin(key: keyof typeof H5_TEST_ACCOUNTS | "night") {
   color: $muted;
   margin-top: 6rpx;
   letter-spacing: 1rpx;
-}
-.small {
-  font-size: 17rpx;
-  margin-left: 2rpx;
-}
-/* ---------- IKSW1F 夜宵店入口卡 ---------- */
-.night-entry {
-  display: flex;
-  align-items: center;
-  gap: 18rpx;
-  min-height: 120rpx;
-  padding: 22rpx 28rpx;
-  margin-top: 22rpx;
-}
-.night-entry:active {
-  background: $soft;
-}
-.night-entry__icon {
-  flex: none;
-  width: 76rpx;
-  height: 76rpx;
-  border-radius: 22rpx;
-  background: $primary-deep;
-  display: grid;
-  place-items: center;
-}
-/* 月牙图形（CSS 圆缺法，无 > 形字符）：亮圆叠暗圆留出月牙 */
-.night-entry__moon {
-  width: 34rpx;
-  height: 34rpx;
-  border-radius: 50%;
-  background: $lime;
-  position: relative;
-  overflow: hidden;
-}
-.night-entry__moon:before {
-  content: "";
-  position: absolute;
-  width: 30rpx;
-  height: 30rpx;
-  border-radius: 50%;
-  background: $primary-deep;
-  left: 12rpx;
-  top: -4rpx;
-}
-.night-entry__main {
-  flex: 1;
-  min-width: 0;
-}
-.night-entry__title {
-  display: block;
-  font-size: 29rpx;
-  font-weight: 900;
-  color: $ink;
-}
-.night-entry__sub {
-  display: block;
-  margin-top: 5rpx;
-  font-size: 20rpx;
-  color: $muted;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.night-entry__badge {
-  flex: none;
-  padding: 8rpx 20rpx;
-  border-radius: 999rpx;
-  font-size: 20rpx;
-  font-weight: 800;
-}
-.night-entry__badge--on {
-  background: $soft;
-  color: var(--brand, #159c55);
-}
-.night-entry__badge--warn {
-  background: $warning;
-  color: #b96f33;
-}
-.night-entry__badge--off {
-  background: #fdece9;
-  color: $danger;
-}
-.night-entry__badge--muted {
-  background: #eef1ef;
-  color: #667069;
-}
-/* 待接单角标：橙底白字强调，替代常规状态徽章 */
-.night-entry__ping {
-  flex: none;
-  padding: 8rpx 20rpx;
-  border-radius: 999rpx;
-  background: $accent;
-  color: #fff;
-  font-size: 20rpx;
-  font-weight: 800;
 }
 .section-kicker {
   display: block;
@@ -1172,57 +1056,6 @@ function h5TestLogin(key: keyof typeof H5_TEST_ACCOUNTS | "night") {
   }
 }
 .notify-guide__title {
-  font-size: 36rpx;
-  font-weight: 900;
-  color: $ink;
-}
-.notify-guide__desc {
-  margin-top: 10rpx;
-  font-size: 25rpx;
-  color: #667069;
-}
-/* 授权示意卡（0fec881 骨架恢复）：头部 icon+app 名 + 复选框行 */
-.wx-demo {
-  margin-top: 28rpx;
-  border: 2rpx solid rgba(32, 74, 45, 0.1);
-  border-radius: 20rpx;
-  padding: 22rpx 24rpx;
-  background: #fafcf9;
-  display: flex;
-  flex-direction: column;
-}
-.wx-demo__head {
-  display: flex;
-  align-items: center;
-  gap: 14rpx;
-}
-.wx-demo__icon {
-  width: 44rpx;
-  height: 44rpx;
-  border-radius: 12rpx;
-  background: linear-gradient(150deg, #25b95a, #07883b);
-  position: relative;
-}
-.wx-demo__icon::after {
-  content: "";
-  position: absolute;
-  left: 50%;
-  top: 46%;
-  width: 14rpx;
-  height: 14rpx;
-  margin: -10rpx 0 0 -7rpx;
-  border: solid #fff;
-  border-width: 0 4rpx 4rpx 0;
-  transform: rotate(45deg);
-}
-.wx-demo__app {
-  font-size: 24rpx;
-  font-weight: 700;
-  color: $ink;
-}
-/* 铃铛图标（emoji-free CSS）：圆铃体 + 高光弧 + 呼吸提醒 */
-
-.notify-guide__title {
   font-size: 38rpx;
   font-weight: 900;
   color: $ink;
@@ -1231,58 +1064,6 @@ function h5TestLogin(key: keyof typeof H5_TEST_ACCOUNTS | "night") {
   margin-top: 12rpx;
   font-size: 26rpx;
   color: #667069;
-}
-/* 微信授权弹窗示意卡：模拟系统「订阅消息」授权卡片（简单图形示意） */
-/* 头像图形：lime 圆环缺一口（与首页 logo 同语义） */
-.wx-demo__check {
-  display: flex;
-  align-items: center;
-  gap: 12rpx;
-  margin-top: 34rpx;
-  padding: 16rpx 26rpx;
-  border-radius: 16rpx;
-  background: #f2fbf4;
-  border: 2rpx solid rgba(7, 136, 59, 0.28);
-}
-/* 复选框：绿底对勾（示意「已勾选」目标状态） */
-.wx-demo__box {
-  width: 30rpx;
-  height: 30rpx;
-  border-radius: 8rpx;
-  background: $primary;
-  position: relative;
-  flex: none;
-}
-.wx-demo__box::after {
-  content: "";
-  position: absolute;
-  left: 8rpx;
-  top: 5rpx;
-  width: 12rpx;
-  height: 20rpx;
-  border: solid #fff;
-  border-width: 0 4rpx 4rpx 0;
-  transform: rotate(45deg);
-}
-.wx-demo__check-text {
-  font-size: 22rpx;
-  color: $ink;
-  font-weight: 700;
-}
-/* 「关键」角标：视线锚点 */
-.wx-demo__check-flag {
-  margin-left: auto;
-  padding: 2rpx 12rpx;
-  border-radius: 999rpx;
-  background: #e25c05;
-  color: #fff;
-  font-size: 18rpx;
-  font-weight: 800;
-}
-.notify-guide__step {
-  margin-top: 18rpx;
-  font-size: 23rpx;
-  color: #b96f33;
 }
 .notify-guide__actions {
   display: flex;
@@ -1314,12 +1095,6 @@ function h5TestLogin(key: keyof typeof H5_TEST_ACCOUNTS | "night") {
 @keyframes notify-fade {
   from {
     opacity: 0;
-  }
-}
-@keyframes notify-up {
-  from {
-    transform: translateY(30%);
-    opacity: 0.4;
   }
 }
 </style>

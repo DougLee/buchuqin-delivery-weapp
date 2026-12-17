@@ -277,7 +277,6 @@ function editFeaturedSort(p: NightProduct) {
 
 <style scoped lang="scss">
 /* V4 深色化：功能逻辑不动，仅视觉 token 对齐 night.scss */
-@import "../../styles/theme.scss";
 @import "../../styles/night.scss";
 .products-page {
   @include nb-page;

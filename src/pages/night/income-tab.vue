@@ -511,10 +511,6 @@ onUnmounted(() => { ++generation; uni.$off("business:context", scopeChanged); })
   color: $nb-text-sub;
   font-size: 24rpx;
 }
-.records__empty--note {
-  padding-top: 0;
-  font-size: 20rpx;
-}
 .record__content {
   flex: 1;
   min-width: 0;

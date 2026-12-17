@@ -44,8 +44,8 @@ async function load(m?: string) {
     // #112：主数据是佣金账单；计酬模式顺带从 dashboard 根级取（宽位断言，
     // 拉失败不影响账单展示，缺省「按单计酬」）
     const [billData, dash] = await Promise.all([
-      api.commissions(session.role, targetMonth || undefined),
-      api.dashboard(session.role).catch(() => null),
+      api.commissions(targetMonth || undefined),
+      api.dashboard().catch(() => null),
     ]);
     bill.value = billData;
     const billExtra = billData as unknown as {

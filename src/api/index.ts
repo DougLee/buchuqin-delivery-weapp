@@ -1,7 +1,5 @@
 import { request } from "./request";
 import type {
-  BattleMapData,
-  BattleRoomDetail,
   CommissionBill,
   CommissionRecord,
   Dashboard,
@@ -30,7 +28,7 @@ import type {
   Task,
 } from "../types";
 /** 本端小程序 appid（IK8W5Q 双小程序凭证路由，与 manifest 一致） */
-const DELIVERY_APPID = import.meta.env.VITE_WECHAT_APP_ID;
+const DELIVERY_APPID = String(import.meta.env.VITE_WECHAT_APP_ID || "").trim();
 if (!DELIVERY_APPID) throw new Error("缺少 VITE_WECHAT_APP_ID，请使用履约端品牌构建命令启动");
 /** 微信登录返回（wechat-login / staff-bind 共用） */
 interface WechatLoginResult {
@@ -71,14 +69,8 @@ export const api = {
       method: "POST",
       data: {},
     }),
-  profile: (_r: StaffRole) => request<StaffProfile>("/fulfillment/profile"),
-  /** IKKTTP 楼长作战地图：整栋三色格/寝室详情 */
-  battleMap: () => request<BattleMapData>("/fulfillment/battle-map"),
-  battleMapRoom: (roomId: string) =>
-    request<BattleRoomDetail>(`/fulfillment/battle-map/rooms/${roomId}`),
-  dashboard: (_r: StaffRole) => request<Dashboard>("/fulfillment/dashboard"),
-  tasks: async (_r: StaffRole, s = "all") =>
-    (await request<PageResult<Task>>(`/fulfillment/tasks?status=${s}`)).items,
+  profile: () => request<StaffProfile>("/fulfillment/profile"),
+  dashboard: () => request<Dashboard>("/fulfillment/dashboard"),
   /** 任务分页契约（IK9AWX）：滚动加载用，返回完整信封；IKRMQF 加楼栋筛选 */
   tasksPage: (s = "all", page = 1, pageSize = 20, buildingId = "") =>
     request<PageResult<Task>>(
@@ -89,10 +81,9 @@ export const api = {
   /** IKRMQF（道哥 2026-10-30）：任务看板楼栋筛选——骑手所在校区楼栋列表 */
   taskBuildings: () =>
     request<Array<{ id: string; name: string }>>("/fulfillment/buildings"),
-  task: (_r: StaffRole, id: string) =>
+  task: (id: string) =>
     request<Task>(`/fulfillment/tasks/${id}`),
   action: (
-    _r: StaffRole,
     id: string,
     a: string,
     data: Record<string, unknown> = {},
@@ -114,7 +105,7 @@ export const api = {
       method: "POST",
       data: { orderNo },
     }),
-  performance: (_r: StaffRole) =>
+  performance: () =>
     request<Performance>("/fulfillment/performance"),
   leave: () => request<LeaveItem[]>("/fulfillment/leave-dispatch"),
   createLeave: (data: Record<string, unknown>) =>
@@ -134,7 +125,6 @@ export const api = {
    * （校园量级单月远小于 100，超出再上真分页），total 为信封真实总数。
    */
   commissions: async (
-    _r: StaffRole,
     month?: string,
   ): Promise<CommissionBill & { total: number }> => {
     const query = month ? `?month=${month}&pageSize=100` : "?pageSize=100";
@@ -146,10 +136,6 @@ export const api = {
   // —— 以下为 IK8W5U 接入的后端已有能力 ——
   /** 当班卡：GET /fulfillment/shifts/current */
   shiftsCurrent: () => request<Shift>("/fulfillment/shifts/current"),
-  checkIn: () =>
-    request<Shift>("/fulfillment/shifts/check-in", { method: "POST" }),
-  checkOut: () =>
-    request<Shift>("/fulfillment/shifts/check-out", { method: "POST" }),
   /** 上下线切换：PATCH /fulfillment/profile/status
    * TODO(真机验证): @dcloudio/types 未收录 PATCH；H5 正常，微信端 wx.request
    * 对 PATCH 的支持未在官方文档列出，需真机回归（异常时需后端补 POST 通道） */

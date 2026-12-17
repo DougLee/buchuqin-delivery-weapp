@@ -70,7 +70,6 @@ const hasTransfer = computed(
 function actionClass(action: string): string {
   if (action === "transfer" || action === "absent" || action === "refused")
     return "danger";
-  if (action === "depart" && isWaitDepart.value) return "secondary-btn";
   return "primary-btn";
 }
 /** timeline 节点 key → 展示标题（老数据 title 存的是原始 key，IK8W5V） */
@@ -92,14 +91,7 @@ async function load(id: string) {
   try {
     await session.ensure();
     if (!await ensureDayDuty()) return;
-    task.value = await api.task(session.role, id);
-    // 排查标记：status+可用动作一目了然（2026-10-31 按钮样式修复验证）
-    console.log(
-      "[任务详情] status=",
-      task.value.status,
-      "actions=",
-      JSON.stringify(task.value.availableActions),
-    );
+    task.value = await api.task(id);
   } catch (e) {
     // ADR-0005(IKA00R)：仅网络/服务故障进整页错误态，业务拒绝由 request 层 toast
     if (isRetryable(e)) error.value = true;
@@ -107,9 +99,6 @@ async function load(id: string) {
     loading.value = false;
   }
 }
-// 构建版本标记（2026-10-31 按钮样式修复排查）：控制台打印此行=新包在跑
-const BUILD_TAG = "detail-btn-fix-1031-v3";
-console.log(`[任务详情] build=${BUILD_TAG}`);
 onLoad((q) => load(String(q?.id ?? "")));
 /**
  * 自绘输入弹层（IK9AX1 → IK9U4I 重构）：uni.showModal 的 editable 仅微信
@@ -341,7 +330,7 @@ async function act(action: string) {
     // 微信端 showLoading 与 showToast 共用单例：必须先收 loading 再弹结果，
     // 否则 toast 被 loading 遮罩吞掉——真机上表现为「点了没反应」（IK9U4I/J）
     safeHideLoading();
-    task.value = await api.action(session.role, task.value.id, action, payload);
+    task.value = await api.action(task.value.id, action, payload);
     uni.showToast({ title: "操作成功", icon: "success" });
   } catch (error) {
     // IKDQP9 后续（道哥 2026-09-07）：状态冲突（他人/后台已推进）时自动
@@ -425,7 +414,6 @@ async function confirmDeliver() {
   try {
     const coords = await locateQuiet();
     task.value = await api.action(
-      session.role,
       task.value.id,
       "delivered",
       {
@@ -957,11 +945,6 @@ async function confirmDeliver() {
 .action-links__item:active {
   opacity: 0.7;
 }
-.actions--dense .secondary-btn {
-  flex: 1;
-  background: $soft;
-  color: $primary-dark;
-}
 .actions--dense .danger {
   flex: 1;
   background: #fbf0ed;
@@ -970,14 +953,6 @@ async function confirmDeliver() {
 .actions--dense button:active {
   opacity: 0.85;
   transform: translateY(2rpx);
-}
-/* 次级按钮（兜底路径）：浅绿底无边框，不与主操作抢视觉 */
-.secondary-btn {
-  min-height: 88rpx;
-  border-radius: 28rpx;
-  background: $soft;
-  font-weight: 800;
-  color: $primary-dark;
 }
 /* 送达确认弹窗（IKA580）：凭证缩略图 + 备注 */
 .deliver-panel {

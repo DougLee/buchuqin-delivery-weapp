@@ -14,12 +14,6 @@ import type { NotifyQuotaInfo } from "../types";
  * 真机已验证全链路（开发者工具会假报错，忽略）。
  */
 
-/** 「新订单提醒」订阅消息模板（履约端私有库，IKDQP9 真机已验证）——
- *  org-a 默认值：仅作组织未配置时的回落。**授权弹窗必须用本组织小程序
- *  名下的模板**（模板跟 AppID 走，跨名直接 fail「未开启成功」），实际值
- *  由 profile.notifyTemplateId 下发（道哥 2026-11-02 大雄推送修复）。 */
-export const NOTIFY_TMPL_ID = "uqDmjNXOnCQH-QCfLE6ch8vTaDfXtiIxfklqmVv026M";
-
 let notifyTemplateId = "";
 let templateOwner = "";
 /** profile 下发组织模板后调用（profile 页/首页 ensure 时） */
@@ -158,7 +152,7 @@ export async function ensureTemplate(): Promise<void> {
   const owner = getStaffToken();
   if (!owner || templateOwner === owner) return;
   try {
-    const p = await api.profile(useSessionStore().role);
+    const p = await api.profile();
     if (owner === getStaffToken()) setNotifyTemplateId(p.notifyTemplateId);
   } catch { /* 保留未就绪状态，下一次预载可重试。 */ }
 }

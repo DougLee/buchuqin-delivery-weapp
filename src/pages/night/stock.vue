@@ -73,10 +73,6 @@ const selectionTotals = computed(() => {
 const orderValue = computed(() => selectionTotals.value.amount);
 const pickedCount = computed(() => selectionTotals.value.count);
 const overQuota = computed(() => orderValue.value > usableQuota.value);
-/** 超出押金的差额（整单被拒时说明的金额） */
-const overGap = computed(() =>
-  overQuota.value ? orderValue.value - usableQuota.value : 0,
-);
 const canSubmit = computed(() => pickedCount.value > 0 && !submitting.value && !confirming.value && !loading.value);
 const editingLocked = computed(() => submitting.value || confirming.value || !!requestId.value);
 
@@ -420,7 +416,6 @@ async function submit() {
 
 <style scoped lang="scss">
 /* V4 深色化：功能逻辑不动，仅视觉 token 对齐 night.scss */
-@import "../../styles/theme.scss";
 @import "../../styles/night.scss";
 .stock-page {
   @include nb-page;

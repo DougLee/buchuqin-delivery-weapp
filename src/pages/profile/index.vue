@@ -68,7 +68,7 @@ function isCurrent(run: number) {
 async function loadPerformance(run: number) {
   performanceError.value = false;
   try {
-    const result = await api.performance(staffRole.value);
+    const result = await api.performance();
     if (isCurrent(run) && dayDuty.value) performance.value = result;
   } catch (e) {
     if (!isCurrent(run)) return;
@@ -94,7 +94,7 @@ async function load() {
     if (!scope) { error.value = true; return; }
     // 优先发出员工资料请求；绩效和经营摘要各自刷新。
     const revision = profileRevision;
-    const profileRequest = api.profile(staffRole.value);
+    const profileRequest = api.profile();
     if (dayDuty.value) void loadPerformance(run);
     if (hasNightStore.value) void loadNightSummary(run);
     const result = await profileRequest;

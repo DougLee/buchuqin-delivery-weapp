@@ -11,11 +11,6 @@ import NightTabBar from "../../components/NightTabBar.vue";
 import WorkspaceSwitch from "../../components/WorkspaceSwitch.vue";
 /* 自定义导航（navigationStyle: custom）：内容避开状态栏+胶囊区 */
 const statusBarH = uni.getSystemInfoSync().statusBarHeight || 0;
-let nativeNavH = 0;
-// #ifdef MP-WEIXIN
-// The right-aligned switch must sit below WeChat's native capsule.
-nativeNavH = 44;
-// #endif
 import type {
   NightDashboard,
   NightOrder,
@@ -61,11 +56,6 @@ const greeting = computed(
 const buildingLine = computed(
   () => dash.value?.store.buildingName ?? "",
 );
-/** 库存货值行摘要：可进货额度 = 押金 - 库存货值（下限 0） */
-const quota = computed(() => {
-  const d = dash.value;
-  return d ? Math.max(0, d.deposit - d.stockValue) : 0;
-});
 let version = 0;
 let scope = "";
 let awaitingContext = false;
@@ -114,7 +104,7 @@ async function load() {
     // 经营概览先展示。问候、商品种数和订单预览各自更新。
     const readThresholdRevision = thresholdRevision;
     const dashboard = api.nightDashboard();
-    void api.profile(session.role).then(p => { if (active()) profile.value = p; }).catch(() => {});
+    void api.profile().then(p => { if (active()) profile.value = p; }).catch(() => {});
     void api.nightProducts().then(items => {
       if (active()) inventoryCounts.value = { kinds: items.length, soldOut: items.filter(p => p.stock <= 0).length };
     }).catch(() => {});
@@ -883,12 +873,6 @@ onPullDownRefresh(async () => {
   /* 双层泛光：近影锐 + 远晕柔 */
   box-shadow: 0 10rpx 26rpx rgba(255, 215, 94, 0.32), 0 2rpx 8rpx rgba(255, 215, 94, 0.25);
 }
-.night-cta--close {
-  background: linear-gradient(120deg, rgba(73, 94, 58, 0.72), rgba(36, 61, 44, 0.9));
-  color: #e6eacb;
-  border: 1px solid rgba(225, 226, 175, 0.18);
-  box-shadow: inset 0 1px 0 rgba(239, 242, 206, 0.07);
-}
 .night-cta--pause { color: $nb-home-gold; background: rgba(255,224,130,.06); border: 1px solid rgba(255,224,130,.22); }
 .night-cta[aria-disabled="true"] { opacity: .6; pointer-events: none; }
 .night-cta:active {
@@ -945,13 +929,9 @@ onPullDownRefresh(async () => {
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.5rpx;
 }
-/* 零值保留可读性；缺少接口口径的占位保持明确。 */
+/* 零值保留可读性 */
 .stats__value--zero {
   color: $nb-home-text;
-}
-/* 接口暂缺口径的占位格：同弱灰 */
-.stats__value--na {
-  color: $nb-home-muted;
 }
 .stats__label {
   font-size: 24rpx;

@@ -88,27 +88,6 @@ export function nightStoreStatusText(status: string): string {
   return "已打烊";
 }
 
-/** 夜宵店营业态徽章色（info 营业/ warn 暂停 / danger 停业 / muted 打烊） */
-export function nightStoreStatusTone(status: string): string {
-  if (status === "open") return "open";
-  if (status === "paused") return "paused";
-  if (status === "suspended") return "suspended";
-  return "closed";
-}
-
-/** 佣金流水状态文案 */
-export function nightCommissionStatusText(status: string): string {
-  if (status === "estimated") return "预计";
-  if (status === "pending") return "待结算";
-  if (status === "settled") return "已结算";
-  return status;
-}
-
-/** 佣金流水类型文案 */
-export function nightCommissionTypeText(type: string): string {
-  return type === "deliveryFee" ? "配送费收入" : "商品佣金";
-}
-
 /** 押金流水文案与方向（amount 恒正，方向由类型决定） */
 export function nightDepositTxnView(type: string): {
   label: string;
@@ -117,14 +96,4 @@ export function nightDepositTxnView(type: string): {
   if (type === "deduct") return { label: "押金扣除", negative: true };
   if (type === "refund") return { label: "押金退还", negative: true };
   return { label: "押金缴纳", negative: false };
-}
-
-/**
- * 备货单状态文案（schema 默认 completed=下单即入库）：后端追加状态时在此
- * 映射，未知的原样返回。
- */
-export function nightStockOrderStatusText(status: string): string {
-  if (status === "completed") return "已入库";
-  if (status === "cancelled") return "已取消";
-  return status;
 }

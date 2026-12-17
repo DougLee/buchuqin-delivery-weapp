@@ -32,9 +32,3 @@ export function quickAction(task: Task): QuickAction | null {
       return { key, label, kind: "detail" };
   return null;
 }
-
-/** 时效固定文案（IKBW0H，与后台订单列表口径一致）：只显示两种固定值。
- *  deadline（estimatedArrival）是展示文案不可机读，按 deliveryMode 映射。 */
-export function slaText(task: Task): string {
-  return task.mode === "instant" ? "立即配送" : "2小时送达";
-}

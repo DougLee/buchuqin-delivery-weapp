@@ -7,10 +7,6 @@ import { api } from "../../api";
 import { useSessionStore, isBindRequired } from "../../stores/session";
 import { fenToYuan } from "../../utils/money";
 import { formatShort } from "../../utils/datetime";
-import {
-  nightCommissionStatusText,
-  nightCommissionTypeText,
-} from "../../utils/night";
 import type { NightOrder, NightOrderEarning } from "../../types";
 
 /**
@@ -311,7 +307,6 @@ function rateText(rate: number | null | undefined): string {
 <style scoped lang="scss">
 /* V4 深色化：功能逻辑不动（押金档位/凭证上传/接单倒计时全部保留），仅视觉
    token 对齐 night.scss */
-@import "../../styles/theme.scss";
 @import "../../styles/night.scss";
 .detail-page {
   @include nb-page;
@@ -322,9 +317,8 @@ function rateText(rate: number | null | undefined): string {
 .proof-grid { display:flex; flex-wrap:wrap; gap:16rpx; margin-top:20rpx; }
 .proof-item { width:160rpx; }
 .proof-item image, .proof-thumb { width:160rpx; height:160rpx; border-radius:18rpx; }
-.proof-item button, .proof-add { min-height:88rpx; margin:0; font-size:26rpx; color:$nb-text; background:rgba(255,255,255,.08); border:none; display:flex; align-items:center; justify-content:center; }
-.proof-item button::after, .proof-add::after { border:none; }
-.proof-add { width:180rpx; border:1px dashed rgba(255,255,255,.25); border-radius:18rpx; }
+.proof-item button { min-height:88rpx; margin:0; font-size:26rpx; color:$nb-text; background:rgba(255,255,255,.08); border:none; display:flex; align-items:center; justify-content:center; }
+.proof-item button::after { border:none; }
 .retry {
   text-align: center;
   padding: 120rpx 30rpx;

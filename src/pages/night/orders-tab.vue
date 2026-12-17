@@ -11,7 +11,7 @@ import { api } from "../../api";
 import { useSessionStore, isBindRequired } from "../../stores/session";
 import { fenToYuan } from "../../utils/money";
 import NightTabBar from "../../components/NightTabBar.vue";
-import type { NightOrder, Task } from "../../types";
+import type { NightOrder } from "../../types";
 
 /**
  * 夜宵订单（夜宵模式第二 tab）——白天任务页（pages/tasks/index.vue）逐块复刻，
@@ -300,15 +300,6 @@ function itemsLine(o: NightOrder): string {
     .join(" · ");
   const rest = o.items.length - 2;
   return rest > 0 ? `${lines} 等 ${o.items.length} 件` : lines;
-}
-/** 白天任务商品摘要（Task.items 同构） */
-function taskItemsLine(t: Task): string {
-  const lines = t.items
-    .slice(0, 2)
-    .map((i) => `${i.name}×${i.quantity}`)
-    .join(" · ");
-  const rest = t.items.length - 2;
-  return rest > 0 ? `${lines} 等 ${t.items.length} 件` : lines;
 }
 
 /* ---------- 接单倒计时（沿用 M2）：仅当前列表存在待接单且带 timeoutAt 时启用计时 ---------- */

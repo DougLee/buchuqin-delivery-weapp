@@ -263,7 +263,7 @@ async function runAction(task: Task) {
   }
   acting.value = task.id;
   try {
-    await api.action(session.role, task.id, qa.key, {});
+    await api.action(task.id, qa.key, {});
     if (owner !== businessScopeKey(currentBizContext())) return;
     uni.showToast({ title: "操作成功", icon: "success" });
   } finally {
